@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -43,6 +43,12 @@ export const SupabaseConfigTab: React.FC<SupabaseConfigTabProps> = ({
   const [copiedSql, setCopiedSql] = useState(false);
   const [busyAction, setBusyAction] = useState<null | 'test' | 'push' | 'pull'>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    setUrl(config.url);
+    setAnonKey(config.anonKey);
+    setAutoSync(config.autoSync);
+  }, [config.url, config.anonKey, config.autoSync]);
 
   const currentDraft: SupabaseConfig = {
     url: url.trim(),

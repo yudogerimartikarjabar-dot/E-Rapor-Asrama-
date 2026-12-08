@@ -297,6 +297,16 @@ export async function testSupabaseConnection(cfg: SupabaseConfig): Promise<{
   }
 }
 
+export function buildPostgrestInList(values: Array<string | number>): string {
+  return values
+    .map((v) =>
+      typeof v === 'number'
+        ? String(v)
+        : `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+    )
+    .join(',');
+}
+
 async function upsertTable(
   baseUrl: string,
   anonKey: string,
@@ -306,21 +316,30 @@ async function upsertTable(
 ): Promise<void> {
   if (rows.length === 0) return;
   const query = onConflict ? `?on_conflict=${encodeURIComponent(onConflict)}` : '';
-  const res = await fetch(`${baseUrl}/rest/v1/${table}${query}`, {
-    method: 'POST',
-    headers: buildSupabaseHeaders(anonKey, {
-      Prefer: 'resolution=merge-duplicates,return=minimal',
-    }),
-    body: JSON.stringify(rows),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => res.statusText);
-    throw new Error(`Tabel ${table}: HTTP ${res.status} — ${errText}`);
+  const chunkSize = 200;
+  for (let i = 0; i < rows.length; i += chunkSize) {
+    const chunk = rows.slice(i, i + chunkSize);
+    const res = await fetch(`${baseUrl}/rest/v1/${table}${query}`, {
+      method: 'POST',
+      headers: buildSupabaseHeaders(anonKey, {
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      }),
+      body: JSON.stringify(chunk),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => res.statusText);
+      throw new Error(`Tabel ${table}: HTTP ${res.status} — ${errText}`);
+    }
   }
 }
 
-async function selectTable<T>(baseUrl: string, anonKey: string, table: string): Promise<T[]> {
-  const res = await fetch(`${baseUrl}/rest/v1/${table}?select=*`, {
+async function selectTable<T>(
+  baseUrl: string,
+  anonKey: string,
+  table: string,
+  columns = '*'
+): Promise<T[]> {
+  const res = await fetch(`${baseUrl}/rest/v1/${table}?select=${encodeURIComponent(columns)}`, {
     method: 'GET',
     headers: buildSupabaseHeaders(anonKey),
   });
@@ -329,6 +348,43 @@ async function selectTable<T>(baseUrl: string, anonKey: string, table: string): 
     throw new Error(`Tabel ${table}: HTTP ${res.status} — ${errText}`);
   }
   return (await res.json()) as T[];
+}
+
+async function deleteByFilter(
+  baseUrl: string,
+  anonKey: string,
+  table: string,
+  filterQuery: string
+): Promise<void> {
+  const res = await fetch(`${baseUrl}/rest/v1/${table}?${filterQuery}`, {
+    method: 'DELETE',
+    headers: buildSupabaseHeaders(anonKey, { Prefer: 'return=minimal' }),
+  });
+  if (!res.ok && res.status !== 404) {
+    const errText = await res.text().catch(() => res.statusText);
+    throw new Error(`Hapus tabel ${table}: HTTP ${res.status} — ${errText}`);
+  }
+}
+
+async function pruneSingleKeyTable(
+  baseUrl: string,
+  anonKey: string,
+  table: string,
+  pkCol: string,
+  keepKeys: string[]
+): Promise<void> {
+  const remoteRows = await selectTable<Record<string, unknown>>(baseUrl, anonKey, table, pkCol);
+  const keepSet = new Set(keepKeys.map((k) => String(k).trim()));
+  const toDelete = remoteRows
+    .map((r) => String(r[pkCol] ?? '').trim())
+    .filter((id) => id !== '' && !keepSet.has(id));
+  if (toDelete.length === 0) return;
+
+  const chunkSize = 50;
+  for (let i = 0; i < toDelete.length; i += chunkSize) {
+    const chunk = toDelete.slice(i, i + chunkSize);
+    await deleteByFilter(baseUrl, anonKey, table, `${pkCol}=in.(${buildPostgrestInList(chunk)})`);
+  }
 }
 
 function isMissingSupabaseTableError(err: unknown): boolean {
@@ -454,22 +510,57 @@ export async function pushDatabaseToSupabase(
       'jenjang,no_urut'
     );
 
-    // Hapus indikator lama per jenjang jika telah diganti (mis. impor Excel 11 aspek)
-    for (const jg of ['SRMP', 'SRMA'] as Jenjang[]) {
-      const activeNos = db.indikator
-        .filter((i) => i.Jenjang === jg)
-        .map((i) => Number(i.No))
-        .filter((n) => !Number.isNaN(n) && n >= 1);
-      if (activeNos.length > 0) {
-        await fetch(
-          `${baseUrl}/rest/v1/erapor_indikator?jenjang=eq.${jg}&no_urut=not.in.(${activeNos.join(',')})`,
-          {
-            method: 'DELETE',
-            headers: buildSupabaseHeaders(cfg.anonKey),
+    // Sinkronisasi penghapusan pejabat, akun, siswa, indikator, catatan harian, skor & workflow
+    await Promise.all([
+      pruneSingleKeyTable(
+        baseUrl,
+        cfg.anonKey,
+        'erapor_pejabat',
+        'id',
+        db.pejabat.map((p) => p.ID)
+      ),
+      pruneSingleKeyTable(
+        baseUrl,
+        cfg.anonKey,
+        'erapor_akun',
+        'username',
+        db.akunList.map((a) => a.Username)
+      ),
+      pruneSingleKeyTable(
+        baseUrl,
+        cfg.anonKey,
+        'erapor_siswa',
+        'nis',
+        db.siswa.map((s) => s.NIS)
+      ),
+      (async () => {
+        const remoteInds = await selectTable<{ jenjang: string; no_urut: number }>(
+          baseUrl,
+          cfg.anonKey,
+          'erapor_indikator',
+          'jenjang,no_urut'
+        );
+        const keepIndSet = new Set(db.indikator.map((i) => `${i.Jenjang}_${Number(i.No)}`));
+        const missingByJg: Record<string, number[]> = {};
+        remoteInds.forEach((ri) => {
+          if (!keepIndSet.has(`${ri.jenjang}_${Number(ri.no_urut)}`)) {
+            if (!missingByJg[ri.jenjang]) missingByJg[ri.jenjang] = [];
+            missingByJg[ri.jenjang].push(Number(ri.no_urut));
           }
-        ).catch(() => {});
-      }
-    }
+        });
+        for (const [jg, nos] of Object.entries(missingByJg)) {
+          for (let i = 0; i < nos.length; i += 50) {
+            const chunk = nos.slice(i, i + 50);
+            await deleteByFilter(
+              baseUrl,
+              cfg.anonKey,
+              'erapor_indikator',
+              `jenjang=eq.${encodeURIComponent(jg)}&no_urut=in.(${buildPostgrestInList(chunk)})`
+            );
+          }
+        }
+      })(),
+    ]);
 
     await upsertTable(
       baseUrl,
@@ -487,15 +578,25 @@ export async function pushDatabaseToSupabase(
       })),
       'id_log'
     );
+    await pruneSingleKeyTable(
+      baseUrl,
+      cfg.anonKey,
+      'erapor_catatan_harian',
+      'id_log',
+      db.catatanHarian.map((c) => c.ID_Log)
+    );
 
     const scoreRows: Record<string, unknown>[] = [];
+    const keepScoreKeys = new Set<string>();
     Object.entries(db.scores || {}).forEach(([semester, byNis]) => {
       Object.entries(byNis || {}).forEach(([nis, byNo]) => {
         Object.entries(byNo || {}).forEach(([noStr, sc]) => {
+          const noNum = Number(noStr);
+          keepScoreKeys.add(`${semester}::${nis}::${noNum}`);
           scoreRows.push({
             semester,
             nis,
-            no_indikator: Number(noStr),
+            no_indikator: noNum,
             bln1: sc.Bln1 || '',
             bln2: sc.Bln2 || '',
             bln3: sc.Bln3 || '',
@@ -518,10 +619,42 @@ export async function pushDatabaseToSupabase(
       scoreRows,
       'semester,nis,no_indikator'
     );
+    const remoteScoreKeys = await selectTable<{ semester: string; nis: string; no_indikator: number }>(
+      baseUrl,
+      cfg.anonKey,
+      'erapor_scores',
+      'semester,nis,no_indikator'
+    );
+    const missingScoresBySemNis = new Map<string, { semester: string; nis: string; nos: number[] }>();
+    remoteScoreKeys.forEach((rs) => {
+      if (!keepScoreKeys.has(`${rs.semester}::${rs.nis}::${Number(rs.no_indikator)}`)) {
+        const groupKey = `${rs.semester}::${rs.nis}`;
+        const existing = missingScoresBySemNis.get(groupKey) || {
+          semester: rs.semester,
+          nis: rs.nis,
+          nos: [],
+        };
+        existing.nos.push(Number(rs.no_indikator));
+        missingScoresBySemNis.set(groupKey, existing);
+      }
+    });
+    for (const grp of missingScoresBySemNis.values()) {
+      for (let i = 0; i < grp.nos.length; i += 50) {
+        const chunk = grp.nos.slice(i, i + 50);
+        await deleteByFilter(
+          baseUrl,
+          cfg.anonKey,
+          'erapor_scores',
+          `semester=eq.${encodeURIComponent(grp.semester)}&nis=eq.${encodeURIComponent(grp.nis)}&no_indikator=in.(${buildPostgrestInList(chunk)})`
+        );
+      }
+    }
 
     const wfRows: Record<string, unknown>[] = [];
+    const keepWfKeys = new Set<string>();
     Object.entries(db.catatanRapor || {}).forEach(([semester, byNis]) => {
       Object.entries(byNis || {}).forEach(([nis, wf]) => {
+        keepWfKeys.add(`${semester}::${nis}`);
         wfRows.push({
           semester,
           nis,
@@ -535,6 +668,31 @@ export async function pushDatabaseToSupabase(
       });
     });
     await upsertTable(baseUrl, cfg.anonKey, 'erapor_catatan_rapor', wfRows, 'semester,nis');
+    const remoteWfKeys = await selectTable<{ semester: string; nis: string }>(
+      baseUrl,
+      cfg.anonKey,
+      'erapor_catatan_rapor',
+      'semester,nis'
+    );
+    const missingWfBySem = new Map<string, string[]>();
+    remoteWfKeys.forEach((rw) => {
+      if (!keepWfKeys.has(`${rw.semester}::${rw.nis}`)) {
+        const arr = missingWfBySem.get(rw.semester) || [];
+        arr.push(rw.nis);
+        missingWfBySem.set(rw.semester, arr);
+      }
+    });
+    for (const [sem, nises] of missingWfBySem.entries()) {
+      for (let i = 0; i < nises.length; i += 50) {
+        const chunk = nises.slice(i, i + 50);
+        await deleteByFilter(
+          baseUrl,
+          cfg.anonKey,
+          'erapor_catatan_rapor',
+          `semester=eq.${encodeURIComponent(sem)}&nis=in.(${buildPostgrestInList(chunk)})`
+        );
+      }
+    }
 
     return {
       ok: true,
@@ -606,8 +764,15 @@ export async function pullDatabaseFromSupabase(
       });
     }
 
+    const remoteInitialized =
+      sekolahRows.length > 0 ||
+      pejabatRows.length > 0 ||
+      akunRows.length > 0 ||
+      siswaRows.length > 0 ||
+      indRows.length > 0;
+
     const pejabat: Pejabat[] =
-      pejabatRows.length > 0
+      pejabatRows.length > 0 || remoteInitialized
         ? pejabatRows.map((p) => ({
             ID: p.id,
             Jabatan: p.jabatan,
@@ -630,7 +795,7 @@ export async function pullDatabaseFromSupabase(
         : fallbackDb.akunList;
 
     const siswa: Siswa[] =
-      siswaRows.length > 0
+      siswaRows.length > 0 || remoteInitialized
         ? siswaRows.map((s) => ({
             NIS: s.nis,
             Jenjang: s.jenjang,
@@ -671,7 +836,7 @@ export async function pullDatabaseFromSupabase(
         : fallbackDb.indikator;
 
     const catatanHarian: CatatanHarian[] =
-      harianRows.length > 0
+      harianRows.length > 0 || remoteInitialized
         ? harianRows.map((h) => ({
             ID_Log: h.id_log,
             Tanggal: h.tanggal,
@@ -721,8 +886,11 @@ export async function pullDatabaseFromSupabase(
       siswa,
       indikator,
       catatanHarian,
-      scores: Object.keys(scores).length > 0 ? scores : fallbackDb.scores,
-      catatanRapor: Object.keys(catatanRapor).length > 0 ? catatanRapor : fallbackDb.catatanRapor,
+      scores: Object.keys(scores).length > 0 || remoteInitialized ? scores : fallbackDb.scores,
+      catatanRapor:
+        Object.keys(catatanRapor).length > 0 || remoteInitialized
+          ? catatanRapor
+          : fallbackDb.catatanRapor,
     };
 
     return {

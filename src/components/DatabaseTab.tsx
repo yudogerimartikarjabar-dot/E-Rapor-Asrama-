@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileDown,
   FileSpreadsheet,
@@ -194,6 +194,36 @@ export const DatabaseTab: React.FC<DatabaseTabProps> = ({
   const [searchKeyword, setSearchKeyword] = useState('');
   const [searchMode, setSearchMode] = useState<'ALL' | 'NAMA' | 'NIS' | 'KELAS_KAMAR' | 'PEMBINA'>('ALL');
   const [filterSiswaJg, setFilterSiswaJg] = useState<'ALL' | Jenjang>('ALL');
+
+  useEffect(() => {
+    setSchoolForm({ ...db.school });
+    setRolePerms(getParsedMenuPerms(db.school));
+    setScaleForm(getParsedScaleConfig(db.school));
+  }, [db.school]);
+
+  useEffect(() => {
+    setAkunForm((prev) => {
+      if (prev.ID_Pejabat && db.pejabat.some((p) => p.ID === prev.ID_Pejabat)) return prev;
+      return { ...prev, ID_Pejabat: db.pejabat[0]?.ID || '' };
+    });
+    if (!siswaEditMode) {
+      setSiswaForm((prev) => {
+        const validAsuh = prev.ID_Wali_Asuh && db.pejabat.some((p) => p.ID === prev.ID_Wali_Asuh);
+        const validAsrama =
+          prev.ID_Wali_Asrama && db.pejabat.some((p) => p.ID === prev.ID_Wali_Asrama);
+        if (validAsuh && validAsrama) return prev;
+        return {
+          ...prev,
+          ID_Wali_Asuh: validAsuh
+            ? prev.ID_Wali_Asuh
+            : db.pejabat.find((p) => p.Jabatan.includes(`Wali Asuh ${prev.Jenjang}`))?.ID || '',
+          ID_Wali_Asrama: validAsrama
+            ? prev.ID_Wali_Asrama
+            : db.pejabat.find((p) => p.Jabatan === 'Wali Asrama')?.ID || '',
+        };
+      });
+    }
+  }, [db.pejabat, siswaEditMode]);
 
   const pjMap = useMemo(() => {
     const m = new Map<string, string>();

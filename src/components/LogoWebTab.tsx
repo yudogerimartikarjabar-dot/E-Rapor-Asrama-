@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Building2, Image as ImageIcon, RotateCcw, Save, Upload } from 'lucide-react';
 import type { SchoolIdentity } from '../types/erapor';
 import { compressImageFile } from '../utils/exports';
@@ -17,6 +17,12 @@ export const LogoWebTab: React.FC<LogoWebTabProps> = ({ school, onSaveBrand, onN
     school.Subjudul_Web || 'SRMP & SRMA · Permensos No. 9 Th. 2026'
   );
   const [logoUrl, setLogoUrl] = useState(school.Logo_URL || '');
+
+  useEffect(() => {
+    setJudul(school.Judul_Web || 'E-Rapor Asrama Sekolah Rakyat Terintegrasi 16 Bandung');
+    setSubjudul(school.Subjudul_Web || 'SRMP & SRMA · Permensos No. 9 Th. 2026');
+    setLogoUrl(school.Logo_URL || '');
+  }, [school.Judul_Web, school.Subjudul_Web, school.Logo_URL]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

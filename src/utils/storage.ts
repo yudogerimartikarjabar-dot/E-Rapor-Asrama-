@@ -16,9 +16,9 @@ import type {
 import { computeIndicatorRow, getParsedScaleConfig } from './scoring';
 import { DEFAULT_SUPABASE_CONFIG } from './supabaseSync';
 
-const STORAGE_KEY = 'erapor_asrama_db_v1';
+export const STORAGE_KEY = 'erapor_asrama_db_v1';
 const SESSION_KEY = 'erapor_asrama_session_v1';
-const SUPABASE_KEY = 'erapor_asrama_supabase_v1';
+export const SUPABASE_KEY = 'erapor_asrama_supabase_v1';
 
 export function loadSupabaseConfig(): SupabaseConfig {
   try {
@@ -98,10 +98,35 @@ export function sanitizeDatabase(raw: EraporDatabase): EraporDatabase {
     return `${jg}_${Number(ind.No)}`;
   });
 
-  const catatanHarian = dedupeByKey(
+  const catatanHarianRaw = dedupeByKey(
     Array.isArray(raw.catatanHarian) ? raw.catatanHarian : [],
     (c, idx) => String(c.ID_Log || '').trim() || `LOG-AUTO-${idx + 1}`
   );
+
+  // Prune orphan student references when student roster is present
+  const validNisSet = new Set(siswa.map((s) => s.NIS));
+  const catatanHarian =
+    validNisSet.size > 0 ? catatanHarianRaw.filter((c) => validNisSet.has(String(c.NIS).trim())) : catatanHarianRaw;
+
+  const scores: EraporDatabase['scores'] = {};
+  Object.entries(raw.scores || {}).forEach(([sem, byNis]) => {
+    const cleanByNis: Record<string, Record<number, MonthlyScoreEntry>> = {};
+    Object.entries(byNis || {}).forEach(([nis, byNo]) => {
+      if (validNisSet.size > 0 && !validNisSet.has(String(nis).trim())) return;
+      cleanByNis[String(nis).trim()] = byNo;
+    });
+    scores[sem] = cleanByNis;
+  });
+
+  const catatanRapor: EraporDatabase['catatanRapor'] = {};
+  Object.entries(raw.catatanRapor || {}).forEach(([sem, byNis]) => {
+    const cleanByNis: EraporDatabase['catatanRapor'][string] = {};
+    Object.entries(byNis || {}).forEach(([nis, wf]) => {
+      if (validNisSet.size > 0 && !validNisSet.has(String(nis).trim())) return;
+      cleanByNis[String(nis).trim()] = wf;
+    });
+    catatanRapor[sem] = cleanByNis;
+  });
 
   return {
     ...raw,
@@ -110,6 +135,8 @@ export function sanitizeDatabase(raw: EraporDatabase): EraporDatabase {
     siswa,
     indikator,
     catatanHarian,
+    scores,
+    catatanRapor,
   };
 }
 
@@ -191,11 +218,89 @@ export function authenticateUser(
   };
 }
 
+export function reconcileSessionUser(
+  user: SessionUser | null,
+  db: EraporDatabase
+): { user: SessionUser | null; reason?: string } {
+  if (!user) return { user: null };
+  const cleanUser = String(user.Username || '').trim().toLowerCase();
+  const akun = db.akunList.find(
+    (a) => String(a.Username || '').trim().toLowerCase() === cleanUser
+  );
+  if (!akun) {
+    return {
+      user: null,
+      reason: 'Akun Anda tidak ditemukan atau telah dihapus oleh Administrator.',
+    };
+  }
+  if (akun.Status !== 'Aktif') {
+    return {
+      user: null,
+      reason: 'Akun Anda berstatus Non-Aktif. Hubungi Admin Asrama.',
+    };
+  }
+  const linkedPejabat = akun.ID_Pejabat
+    ? db.pejabat.find((p) => String(p.ID).trim() === String(akun.ID_Pejabat).trim())
+    : undefined;
+  return {
+    user: {
+      Username: akun.Username,
+      Role: akun.Role,
+      ID_Pejabat: akun.ID_Pejabat,
+      Nama_Tampilan:
+        linkedPejabat && akun.Role !== 'ADMIN' ? linkedPejabat.Nama_Lengkap : akun.Nama_Tampilan,
+    },
+  };
+}
+
+export function recalculateCachedScoresForDb(db: EraporDatabase): EraporDatabase {
+  const scale = getParsedScaleConfig(db.school);
+  const studentJgMap = new Map<string, Jenjang>();
+  db.siswa.forEach((s) => studentJgMap.set(s.NIS, s.Jenjang || 'SRMP'));
+
+  const indByJgAndNo = new Map<string, Indikator>();
+  db.indikator.forEach((i) => {
+    indByJgAndNo.set(`${i.Jenjang}_${Number(i.No)}`, i);
+  });
+
+  const nextScores: EraporDatabase['scores'] = {};
+  Object.entries(db.scores || {}).forEach(([sem, byNis]) => {
+    const nextByNis: Record<string, Record<number, MonthlyScoreEntry>> = {};
+    Object.entries(byNis || {}).forEach(([nis, byNo]) => {
+      const jg = studentJgMap.get(nis) || 'SRMP';
+      const nextByNo: Record<number, MonthlyScoreEntry> = {};
+      Object.entries(byNo || {}).forEach(([noStr, entry]) => {
+        const no = Number(noStr);
+        const masterInd = indByJgAndNo.get(`${jg}_${no}`);
+        const computed = computeIndicatorRow(entry, masterInd, scale);
+        nextByNo[no] = {
+          ...entry,
+          No: no,
+          Rata_Rata: computed.avgDisplay,
+          Nilai_Rapor: computed.rounded1to4 ?? undefined,
+          Predikat: computed.predikat,
+          Deskripsi: computed.deskripsi,
+        };
+      });
+      nextByNis[nis] = nextByNo;
+    });
+    nextScores[sem] = nextByNis;
+  });
+
+  return {
+    ...db,
+    scores: nextScores,
+  };
+}
+
 export function updateSchoolIdentity(db: EraporDatabase, patch: Partial<SchoolIdentity>): EraporDatabase {
-  const next: EraporDatabase = {
+  let next: EraporDatabase = {
     ...db,
     school: { ...db.school, ...patch },
   };
+  if (patch.Scale_Config_JSON !== undefined) {
+    next = recalculateCachedScoresForDb(next);
+  }
   saveDatabase(next);
   return next;
 }
@@ -203,6 +308,7 @@ export function updateSchoolIdentity(db: EraporDatabase, patch: Partial<SchoolId
 export function upsertPejabat(db: EraporDatabase, item: Pejabat): EraporDatabase {
   const list = [...db.pejabat];
   const cleanId = String(item.ID || '').trim();
+  let resolvedId = cleanId;
   if (cleanId) {
     const normalized = { ...item, ID: cleanId };
     const idx = list.findIndex((p) => p.ID === cleanId);
@@ -216,15 +322,30 @@ export function upsertPejabat(db: EraporDatabase, item: Pejabat): EraporDatabase
       seq++;
       newId = `PJ-${seq}`;
     }
+    resolvedId = newId;
     list.push({ ...item, ID: newId });
   }
-  const next = { ...db, pejabat: list };
+  const updatedAkunList = db.akunList.map((a) =>
+    resolvedId && a.ID_Pejabat === resolvedId && a.Role !== 'ADMIN' && item.Nama_Lengkap
+      ? { ...a, Nama_Tampilan: item.Nama_Lengkap }
+      : a
+  );
+  const next = { ...db, pejabat: list, akunList: updatedAkunList };
   saveDatabase(next);
   return next;
 }
 
 export function deletePejabatById(db: EraporDatabase, id: string): EraporDatabase {
-  const next = { ...db, pejabat: db.pejabat.filter((p) => p.ID !== id) };
+  const next: EraporDatabase = {
+    ...db,
+    pejabat: db.pejabat.filter((p) => p.ID !== id),
+    akunList: db.akunList.map((a) => (a.ID_Pejabat === id ? { ...a, ID_Pejabat: '' } : a)),
+    siswa: db.siswa.map((s) => ({
+      ...s,
+      ID_Wali_Asuh: s.ID_Wali_Asuh === id ? '' : s.ID_Wali_Asuh,
+      ID_Wali_Asrama: s.ID_Wali_Asrama === id ? '' : s.ID_Wali_Asrama,
+    })),
+  };
   saveDatabase(next);
   return next;
 }
@@ -266,7 +387,25 @@ export function upsertSiswa(
 }
 
 export function deleteSiswaByNis(db: EraporDatabase, nis: string): EraporDatabase {
-  const next = { ...db, siswa: db.siswa.filter((s) => s.NIS !== nis) };
+  const cleanScores: EraporDatabase['scores'] = {};
+  Object.entries(db.scores || {}).forEach(([sem, byNis]) => {
+    const rest = { ...(byNis || {}) };
+    delete rest[nis];
+    cleanScores[sem] = rest;
+  });
+  const cleanCatatanRapor: EraporDatabase['catatanRapor'] = {};
+  Object.entries(db.catatanRapor || {}).forEach(([sem, byNis]) => {
+    const rest = { ...(byNis || {}) };
+    delete rest[nis];
+    cleanCatatanRapor[sem] = rest;
+  });
+  const next: EraporDatabase = {
+    ...db,
+    siswa: db.siswa.filter((s) => s.NIS !== nis),
+    catatanHarian: db.catatanHarian.filter((c) => c.NIS !== nis),
+    scores: cleanScores,
+    catatanRapor: cleanCatatanRapor,
+  };
   saveDatabase(next);
   return next;
 }
@@ -348,15 +487,34 @@ export function upsertIndikator(
     list.push(item);
   }
   list.sort((a, b) => Number(a.No) - Number(b.No));
-  const next = { ...db, indikator: list };
+  const next = recalculateCachedScoresForDb({ ...db, indikator: list });
   saveDatabase(next);
   return { db: next, status: 'success', message: `Indikator #${no} (${jg}) berhasil disimpan.` };
 }
 
 export function deleteIndikatorItem(db: EraporDatabase, jenjang: Jenjang, no: number): EraporDatabase {
+  const studentJgMap = new Map<string, Jenjang>();
+  db.siswa.forEach((s) => studentJgMap.set(s.NIS, s.Jenjang || 'SRMP'));
+
+  const nextScores: EraporDatabase['scores'] = {};
+  Object.entries(db.scores || {}).forEach(([sem, byNis]) => {
+    const nextByNis: Record<string, Record<number, MonthlyScoreEntry>> = {};
+    Object.entries(byNis || {}).forEach(([nis, byNo]) => {
+      if ((studentJgMap.get(nis) || 'SRMP') === jenjang) {
+        const rest = { ...(byNo || {}) };
+        delete rest[Number(no)];
+        nextByNis[nis] = rest;
+      } else {
+        nextByNis[nis] = byNo;
+      }
+    });
+    nextScores[sem] = nextByNis;
+  });
+
   const next = {
     ...db,
     indikator: db.indikator.filter((i) => !(i.Jenjang === jenjang && Number(i.No) === Number(no))),
+    scores: nextScores,
   };
   saveDatabase(next);
   return next;
@@ -364,7 +522,7 @@ export function deleteIndikatorItem(db: EraporDatabase, jenjang: Jenjang, no: nu
 
 export function syncMasterIndikatorToDb(db: EraporDatabase): EraporDatabase {
   const fresh = createInitialDatabase();
-  const next = { ...db, indikator: fresh.indikator };
+  const next = recalculateCachedScoresForDb({ ...db, indikator: fresh.indikator });
   saveDatabase(next);
   return next;
 }

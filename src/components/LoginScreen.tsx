@@ -1,36 +1,26 @@
 import React, { useState } from 'react';
-import { AlertCircle, ArrowRight, Building2, ChevronDown, Lock, User } from 'lucide-react';
+import { AlertCircle, ArrowRight, Building2, Lock, User } from 'lucide-react';
 import type { SchoolIdentity } from '../types/erapor';
 
 interface LoginScreenProps {
   school: SchoolIdentity;
   errorMsg: string;
-  onSubmit: (username: string, password: string) => void;
+  onSubmit: (username: string, password: string) => void | Promise<void>;
 }
-
-const DEMO_ACCOUNTS = [
-  { username: 'admin', password: '123', label: 'Admin Asrama (Akses Penuh)' },
-  { username: 'rizki', password: '123', label: 'Wali Asuh SRMP' },
-  { username: 'nadia', password: '123', label: 'Wali Asuh SRMA' },
-  { username: 'budi', password: '123', label: 'Wali Asrama (Verifikator)' },
-  { username: 'wakasek', password: '123', label: 'Wakasek Asrama (Persetujuan 1)' },
-  { username: 'kepsek', password: '123', label: 'Kepala Sekolah' },
-];
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ school, errorMsg, onSubmit }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [showDemo, setShowDemo] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    onSubmit(username, password);
-  };
-
-  const applyDemo = (u: string, p: string) => {
-    setUsername(u);
-    setPassword(p);
-    onSubmit(u, p);
+    setSubmitting(true);
+    try {
+      await onSubmit(username, password);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -112,41 +102,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ school, errorMsg, onSu
 
           <button
             type="submit"
-            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-900 py-3.5 text-sm font-bold text-white shadow-lg shadow-blue-900/20 transition hover:bg-blue-800 active:scale-[0.99] whitespace-nowrap"
+            disabled={submitting}
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-blue-900 py-3.5 text-sm font-bold text-white shadow-lg shadow-blue-900/20 transition hover:bg-blue-800 active:scale-[0.99] disabled:opacity-60 whitespace-nowrap"
           >
-            <span>Masuk ke Aplikasi</span>
+            <span>{submitting ? 'Menyinkronkan & Masuk...' : 'Masuk ke Aplikasi'}</span>
             <ArrowRight className="h-4 w-4" />
           </button>
-
-          <div className="border-t border-slate-200 pt-3">
-            <button
-              type="button"
-              onClick={() => setShowDemo((v) => !v)}
-              aria-expanded={showDemo}
-              className="flex w-full items-center justify-between text-xs font-semibold text-slate-600 hover:text-blue-900"
-            >
-              <span>Masuk Cepat Akun Peran (Demo)</span>
-              <ChevronDown className={`h-4 w-4 transition-transform ${showDemo ? 'rotate-180' : ''}`} />
-            </button>
-
-            {showDemo && (
-              <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {DEMO_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.username}
-                    type="button"
-                    onClick={() => applyDemo(acc.username, acc.password)}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left text-xs transition hover:border-blue-300 hover:bg-blue-50"
-                  >
-                    <span className="block font-bold text-blue-950">{acc.label}</span>
-                    <span className="font-mono text-[11px] text-slate-500">
-                      {acc.username} / {acc.password}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
         </form>
       </div>
     </div>

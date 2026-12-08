@@ -19,13 +19,24 @@ import {
   mergeImportedSiswaRows,
 } from './scoring';
 import {
+  buildPostgrestInList,
   buildSupabaseHeaders,
   DEFAULT_SUPABASE_CONFIG,
   normalizeSupabaseUrl,
   SUPABASE_SQL_SCRIPT,
   validateSupabaseConfig,
 } from './supabaseSync';
-import { clearSupabaseConfig, loadSupabaseConfig, sanitizeDatabase } from './storage';
+import {
+  clearSupabaseConfig,
+  deleteIndikatorItem,
+  deletePejabatById,
+  deleteSiswaByNis,
+  loadSupabaseConfig,
+  recalculateCachedScoresForDb,
+  reconcileSessionUser,
+  sanitizeDatabase,
+  upsertPejabat,
+} from './storage';
 
 test('convertScale1to4To100 converts and clamps scale 1-4 into 10-100', () => {
   assert.equal(convertScale1to4To100(4), 100);
@@ -505,6 +516,97 @@ test('DEFAULT_SUPABASE_CONFIG provides valid built-in credentials on any device'
 
   const reset = clearSupabaseConfig();
   assert.deepEqual(reset, DEFAULT_SUPABASE_CONFIG);
+});
+
+test('reconcileSessionUser syncs role, pejabat link, display name, and enforces account status/deletion', () => {
+  const db = createInitialDatabase();
+  const rizkiAkun = db.akunList.find((a) => a.Username === 'rizki');
+  assert.ok(rizkiAkun);
+
+  // When linked Pejabat name updates via upsertPejabat, akun & session stay synced
+  const updatedDb = upsertPejabat(db, {
+    ID: 'PJ-05',
+    Jabatan: 'Wali Asuh SRMA',
+    Nama_Lengkap: 'Rizki Pratama Baru, M.Pd.',
+    NIP: '123',
+    Keterangan_Tambahan: '',
+  });
+  assert.equal(
+    updatedDb.akunList.find((a) => a.Username === 'rizki')?.Nama_Tampilan,
+    'Rizki Pratama Baru, M.Pd.'
+  );
+
+  const synced = reconcileSessionUser(
+    { Username: 'rizki', Role: 'WALI_ASUH', ID_Pejabat: 'PJ-05', Nama_Tampilan: 'Nama Lama' },
+    updatedDb
+  );
+  assert.equal(synced.user?.Nama_Tampilan, 'Rizki Pratama Baru, M.Pd.');
+
+  // Non-Aktif account logs out with reason
+  const inactiveDb = {
+    ...updatedDb,
+    akunList: updatedDb.akunList.map((a) =>
+      a.Username === 'rizki' ? { ...a, Status: 'Non-Aktif' } : a
+    ),
+  };
+  const deactivated = reconcileSessionUser(synced.user, inactiveDb);
+  assert.equal(deactivated.user, null);
+  assert.ok(deactivated.reason?.includes('Non-Aktif'));
+
+  // Deleted account logs out with reason
+  const deletedDb = {
+    ...updatedDb,
+    akunList: updatedDb.akunList.filter((a) => a.Username !== 'rizki'),
+  };
+  const deleted = reconcileSessionUser(synced.user, deletedDb);
+  assert.equal(deleted.user, null);
+  assert.ok(deleted.reason?.includes('dihapus'));
+});
+
+test('deletePejabatById, deleteSiswaByNis, deleteIndikatorItem, and recalculateCachedScoresForDb maintain relational integrity', () => {
+  const db = createInitialDatabase();
+
+  // Deleting Pejabat clears dangling ID_Pejabat, ID_Wali_Asuh, ID_Wali_Asrama
+  const afterDelPj = deletePejabatById(db, 'PJ-05');
+  assert.equal(afterDelPj.pejabat.some((p) => p.ID === 'PJ-05'), false);
+  assert.equal(afterDelPj.akunList.find((a) => a.Username === 'rizki')?.ID_Pejabat, '');
+  assert.equal(afterDelPj.siswa.find((s) => s.NIS === '2026001')?.ID_Wali_Asuh, '');
+
+  // Deleting Siswa prunes catatanHarian, scores, and catatanRapor
+  const afterDelSiswa = deleteSiswaByNis(db, '2026001');
+  assert.equal(afterDelSiswa.siswa.some((s) => s.NIS === '2026001'), false);
+  assert.equal(afterDelSiswa.catatanHarian.some((c) => c.NIS === '2026001'), false);
+  assert.equal(afterDelSiswa.scores.Ganjil?.['2026001'], undefined);
+  assert.equal(afterDelSiswa.catatanRapor.Ganjil?.['2026001'], undefined);
+
+  // Deleting Indikator removes scores for matching jenjang only
+  const afterDelInd = deleteIndikatorItem(db, 'SRMP', 1);
+  assert.equal(afterDelInd.scores.Ganjil?.['2026001']?.[1], undefined);
+  assert.ok(afterDelInd.scores.Ganjil?.['2026002']?.[1]);
+
+  // Recalculate cached scores reflects new scale labels
+  const customScale = {
+    ...DEFAULT_SCALE_CONFIG,
+    tiers: [
+      { key: '4' as const, label: 'Paripurna', minPct: 85, makna: 'Terbaik' },
+      { key: '3' as const, label: 'Unggul', minPct: 70, makna: 'Baik' },
+      { key: '2' as const, label: 'Berkembang', minPct: 50, makna: 'Cukup' },
+      { key: '1' as const, label: 'Mulai Tumbuh', minPct: 0, makna: 'Perlu bimbingan' },
+    ],
+  };
+  const recalcDb = recalculateCachedScoresForDb({
+    ...db,
+    school: { ...db.school, Scale_Config_JSON: JSON.stringify(customScale) },
+  });
+  assert.equal(recalcDb.scores.Ganjil?.['2026001']?.[1]?.Predikat, 'Paripurna');
+});
+
+test('buildPostgrestInList safely quotes identifiers and numbers for Supabase delete filters', () => {
+  assert.equal(buildPostgrestInList([1, 2, 11]), '1,2,11');
+  assert.equal(
+    buildPostgrestInList(['2026001', 'user"quoted']),
+    '"2026001","user\\"quoted"'
+  );
 });
 
 

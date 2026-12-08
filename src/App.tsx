@@ -51,11 +51,15 @@ import {
   loadSavedSession,
   loadSupabaseConfig,
   persistSession,
+  recalculateCachedScoresForDb,
+  reconcileSessionUser,
   sanitizeDatabase,
   saveDatabase,
   saveStudentAssessmentToDb,
   saveSupabaseConfig,
   seedSampleStudentsToDb,
+  STORAGE_KEY,
+  SUPABASE_KEY,
   syncMasterIndikatorToDb,
   updateSchoolIdentity,
   updateSiswaPhoto,
@@ -116,6 +120,13 @@ export default function App() {
   const [cloudBootstrapped, setCloudBootstrapped] = useState(false);
   const skipNextAutoPushRef = useRef(true);
   const lastSyncedDbJsonRef = useRef<string>('');
+  const hasPendingLocalChangeRef = useRef(false);
+  const isSyncingCloudRef = useRef(false);
+  const lastPullAtRef = useRef(0);
+  const dbRef = useRef(db);
+  const supabaseConfigRef = useRef(supabaseConfig);
+  dbRef.current = db;
+  supabaseConfigRef.current = supabaseConfig;
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
     open: boolean;
@@ -134,6 +145,41 @@ export default function App() {
     setConfirmDialog({ open: true, message, onConfirm });
   }, []);
 
+  const syncPullFromCloud = useCallback(
+    async (
+      cfg: SupabaseConfig,
+      options: { force?: boolean; currentFallback?: EraporDatabase } = {}
+    ): Promise<EraporDatabase | null> => {
+      if (!validateSupabaseConfig(cfg).valid) return null;
+      if (!options.force && (isSyncingCloudRef.current || hasPendingLocalChangeRef.current)) {
+        return null;
+      }
+      isSyncingCloudRef.current = true;
+      try {
+        const baseDb = options.currentFallback || dbRef.current;
+        const res = await pullDatabaseFromSupabase(cfg, baseDb);
+        lastPullAtRef.current = Date.now();
+        if (!res.ok || !res.db) return null;
+        const cleaned = sanitizeDatabase(res.db);
+        const cleanedJson = JSON.stringify(cleaned);
+        lastSyncedDbJsonRef.current = cleanedJson;
+        hasPendingLocalChangeRef.current = false;
+        if (cleanedJson !== JSON.stringify(dbRef.current)) {
+          skipNextAutoPushRef.current = true;
+          saveDatabase(cleaned);
+          setDb(cleaned);
+          if (cleaned.school.Semester) {
+            setRaporSemester(cleaned.school.Semester);
+          }
+        }
+        return cleaned;
+      } finally {
+        isSyncingCloudRef.current = false;
+      }
+    },
+    []
+  );
+
   // Update browser document title when school brand changes
   useEffect(() => {
     document.title =
@@ -149,46 +195,157 @@ export default function App() {
     }
     setCloudBootstrapped(false);
     (async () => {
-      const res = await pullDatabaseFromSupabase(supabaseConfig, loadDatabase());
+      const pulled = await syncPullFromCloud(supabaseConfig, {
+        force: true,
+        currentFallback: loadDatabase(),
+      });
       if (cancelled) return;
-      if (res.ok && res.db) {
-        const cleaned = sanitizeDatabase(res.db);
-        lastSyncedDbJsonRef.current = JSON.stringify(cleaned);
-        skipNextAutoPushRef.current = true;
-        saveDatabase(cleaned);
-        setDb(cleaned);
-        if (cleaned.school.Semester) {
-          setRaporSemester(cleaned.school.Semester);
-        }
+      if (!pulled && !lastSyncedDbJsonRef.current) {
+        lastSyncedDbJsonRef.current = JSON.stringify(dbRef.current);
       }
+      skipNextAutoPushRef.current = true;
       setCloudBootstrapped(true);
     })();
     return () => {
       cancelled = true;
     };
-  }, [supabaseConfig.url, supabaseConfig.anonKey]);
+  }, [supabaseConfig.url, supabaseConfig.anonKey, syncPullFromCloud]);
 
-  // Background auto-sync to Supabase only after initial pull completes and user changes data
+  // Cross-tab localStorage sync on the same device
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = sanitizeDatabase(JSON.parse(e.newValue) as EraporDatabase);
+          const parsedJson = JSON.stringify(parsed);
+          if (parsedJson !== JSON.stringify(dbRef.current)) {
+            lastSyncedDbJsonRef.current = parsedJson;
+            hasPendingLocalChangeRef.current = false;
+            skipNextAutoPushRef.current = true;
+            setDb(parsed);
+            if (parsed.school.Semester) {
+              setRaporSemester(parsed.school.Semester);
+            }
+          }
+        } catch {
+          // ignore malformed storage event
+        }
+      } else if (e.key === SUPABASE_KEY) {
+        setSupabaseConfig(loadSupabaseConfig());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  // Reconcile logged-in session with synced akunList & pejabat names
+  useEffect(() => {
+    if (!currentUser) return;
+    const reconciled = reconcileSessionUser(currentUser, db);
+    if (!reconciled.user) {
+      clearPersistedSession();
+      setCurrentUser(null);
+      setLoginError(
+        reconciled.reason || 'Akun Anda tidak lagi aktif. Silakan masuk kembali.'
+      );
+      return;
+    }
+    if (
+      reconciled.user.Role !== currentUser.Role ||
+      reconciled.user.ID_Pejabat !== currentUser.ID_Pejabat ||
+      reconciled.user.Nama_Tampilan !== currentUser.Nama_Tampilan ||
+      reconciled.user.Username !== currentUser.Username
+    ) {
+      persistSession(reconciled.user);
+      setCurrentUser(reconciled.user);
+    }
+  }, [currentUser, db]);
+
+  // Background auto-sync to Supabase when user changes local data
   useEffect(() => {
     if (!cloudBootstrapped) return;
-    if (!supabaseConfig.autoSync) return;
-    if (!validateSupabaseConfig(supabaseConfig).valid) return;
     const currentJson = JSON.stringify(db);
     if (skipNextAutoPushRef.current || currentJson === lastSyncedDbJsonRef.current) {
       skipNextAutoPushRef.current = false;
+      hasPendingLocalChangeRef.current = false;
       return;
     }
+    hasPendingLocalChangeRef.current = true;
+    const cfg = supabaseConfigRef.current;
+    if (!cfg.autoSync || !validateSupabaseConfig(cfg).valid) return;
+
     const timer = window.setTimeout(async () => {
-      const res = await pushDatabaseToSupabase(supabaseConfig, db);
-      if (res.ok) {
-        lastSyncedDbJsonRef.current = currentJson;
-        const updatedCfg = { ...supabaseConfig, lastSyncAt: new Date().toISOString() };
-        saveSupabaseConfig(updatedCfg);
-        setSupabaseConfig(updatedCfg);
+      if (isSyncingCloudRef.current) return;
+      isSyncingCloudRef.current = true;
+      try {
+        const res = await pushDatabaseToSupabase(cfg, db);
+        if (res.ok) {
+          lastSyncedDbJsonRef.current = currentJson;
+          if (JSON.stringify(dbRef.current) === currentJson) {
+            hasPendingLocalChangeRef.current = false;
+          }
+          const updatedCfg = { ...cfg, lastSyncAt: new Date().toISOString() };
+          saveSupabaseConfig(updatedCfg);
+          setSupabaseConfig(updatedCfg);
+        }
+      } finally {
+        isSyncingCloudRef.current = false;
       }
-    }, 1500);
+    }, 1200);
     return () => window.clearTimeout(timer);
   }, [db, cloudBootstrapped, supabaseConfig.autoSync, supabaseConfig.url, supabaseConfig.anonKey]);
+
+  // Live cloud refresh on window focus, tab visibility, and periodic interval
+  useEffect(() => {
+    if (!cloudBootstrapped || !supabaseConfig.autoSync) return;
+    if (!validateSupabaseConfig(supabaseConfig).valid) return;
+
+    const triggerPull = () => {
+      if (Date.now() - lastPullAtRef.current < 4000) return;
+      void syncPullFromCloud(supabaseConfigRef.current);
+    };
+
+    const onFocus = () => triggerPull();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerPull();
+      } else if (
+        hasPendingLocalChangeRef.current &&
+        !isSyncingCloudRef.current &&
+        validateSupabaseConfig(supabaseConfigRef.current).valid
+      ) {
+        const snapshot = dbRef.current;
+        const snapshotJson = JSON.stringify(snapshot);
+        isSyncingCloudRef.current = true;
+        void pushDatabaseToSupabase(supabaseConfigRef.current, snapshot)
+          .then((res) => {
+            if (res.ok) {
+              lastSyncedDbJsonRef.current = snapshotJson;
+              if (JSON.stringify(dbRef.current) === snapshotJson) {
+                hasPendingLocalChangeRef.current = false;
+              }
+            }
+          })
+          .finally(() => {
+            isSyncingCloudRef.current = false;
+          });
+      }
+    };
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncPullFromCloud(supabaseConfigRef.current);
+      }
+    }, 30000);
+
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.clearInterval(intervalId);
+    };
+  }, [cloudBootstrapped, supabaseConfig.autoSync, supabaseConfig.url, supabaseConfig.anonKey, syncPullFromCloud]);
 
   // Idle timer (5 min)
   useEffect(() => {
@@ -283,27 +440,36 @@ export default function App() {
     scaleConfig,
   ]);
 
-  const handleLogin = (username: string, password: string) => {
+  const handleLogin = async (username: string, password: string) => {
     setLoginError('');
     if (!username.trim() || !password.trim()) {
       setLoginError('Masukkan username dan kata sandi terlebih dahulu.');
       return;
     }
-    const res = authenticateUser(db, username, password);
+    let latestDb = dbRef.current;
+    if (validateSupabaseConfig(supabaseConfigRef.current).valid) {
+      const pulled = await syncPullFromCloud(supabaseConfigRef.current, {
+        force: true,
+        currentFallback: latestDb,
+      });
+      if (pulled) latestDb = pulled;
+    }
+    const res = authenticateUser(latestDb, username, password);
     if (res.status === 'error') {
       setLoginError(res.message);
       return;
     }
-    persistSession(res.user);
-    setCurrentUser(res.user);
-    const perms = getParsedMenuPerms(db.school);
+    const syncedUser = reconcileSessionUser(res.user, latestDb).user || res.user;
+    persistSession(syncedUser);
+    setCurrentUser(syncedUser);
+    const perms = getParsedMenuPerms(latestDb.school);
     const firstTab =
-      res.user.Role === 'ADMIN'
+      syncedUser.Role === 'ADMIN'
         ? 'dashboard'
-        : ((perms[res.user.Role]?.find((k) => ALL_TABS.includes(k as TabKey)) as TabKey) ||
+        : ((perms[syncedUser.Role]?.find((k) => ALL_TABS.includes(k as TabKey)) as TabKey) ||
             'dashboard');
     setActiveTab(firstTab);
-    setRaporSemester(db.school.Semester || 'Ganjil');
+    setRaporSemester(latestDb.school.Semester || 'Ganjil');
   };
 
   const handleLogout = () => {
@@ -510,7 +676,7 @@ export default function App() {
                 return;
               } else if (type === 'indikator') {
                 const merged = mergeImportedIndikatorRows(next.indikator, rows, ASPEK_NAMES, options);
-                next = { ...next, indikator: merged.nextIndikator };
+                next = recalculateCachedScoresForDb({ ...next, indikator: merged.nextIndikator });
                 next = sanitizeDatabase(next);
                 saveDatabase(next);
                 setDb(next);
