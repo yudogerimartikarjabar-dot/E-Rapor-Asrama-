@@ -1,0 +1,8 @@
+{
+  "name": "E-Rapor Asrama Sekolah Rakyat Terintegrasi 16 Bandung",
+  "description": "Sistem Penilaian Rapor Keasramaan Terpadu Jenjang SRMP & SRMA selaras Permensos No. 9 Tahun 2026.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
