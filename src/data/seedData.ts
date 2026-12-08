@@ -11,9 +11,9 @@ import type {
 } from '../types/erapor';
 
 export const DEFAULT_ROLE_PERMS: RolePermissionsMap = {
-  WALI_ASUH: ['dashboard', 'petunjuk', 'harian', 'bulanan', 'rapor', 'upload_foto'],
-  WALI_ASRAMA: ['dashboard', 'petunjuk', 'harian', 'bulanan', 'verifikasi', 'rapor', 'upload_foto'],
-  WAKASEK: ['dashboard', 'petunjuk', 'harian', 'bulanan', 'verifikasi', 'rekap_kepsek', 'rapor', 'upload_foto'],
+  WALI_ASUH: ['dashboard', 'petunjuk', 'harian', 'bulanan', 'status_ajuan', 'rapor', 'upload_foto'],
+  WALI_ASRAMA: ['dashboard', 'petunjuk', 'harian', 'bulanan', 'status_ajuan', 'verifikasi', 'rapor', 'upload_foto'],
+  WAKASEK: ['dashboard', 'petunjuk', 'harian', 'bulanan', 'status_ajuan', 'verifikasi', 'rekap_kepsek', 'rapor', 'upload_foto'],
   KEPALA_SEKOLAH: ['dashboard', 'rekap_kepsek', 'rapor', 'upload_foto'],
 };
 

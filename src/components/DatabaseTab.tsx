@@ -90,6 +90,7 @@ const PERM_MENUS: Array<{ key: PermissionKey; label: string }> = [
   { key: 'petunjuk', label: '1. Petunjuk' },
   { key: 'harian', label: '3. Harian' },
   { key: 'bulanan', label: '4. Skor' },
+  { key: 'status_ajuan', label: 'Status Ajuan' },
   { key: 'verifikasi', label: '5. Verif' },
   { key: 'rekap_kepsek', label: '6. Rekap' },
   { key: 'rapor', label: '7. Rapor' },

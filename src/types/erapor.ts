@@ -15,6 +15,7 @@ export type TabKey =
   | 'database'
   | 'harian'
   | 'bulanan'
+  | 'status_ajuan'
   | 'verifikasi'
   | 'rekap_kepsek'
   | 'rapor'

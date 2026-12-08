@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createInitialDatabase, ASPEK_NAMES } from '../data/seedData';
 import {
   buildRekapOverview,
+  buildStatusAjuanSummary,
   buildStudentSemesterHistory,
   computeIndicatorRow,
   convertScale1to4To100,
@@ -10,10 +11,13 @@ import {
   extractAspekDefs,
   extractTabularRowsFromMatrices,
   filterSiswaByRole,
+  filterStatusAjuanList,
   filterStudentsBySearch,
   filterVerifikasiQueue,
   formatWorkflowLabel,
+  getParsedMenuPerms,
   getParsedScaleConfig,
+  getWorkflowStepInfo,
   groupIndikatorsByAspek,
   mergeImportedIndikatorRows,
   mergeImportedSiswaRows,
@@ -613,6 +617,74 @@ test('buildPostgrestInList safely quotes identifiers and numbers for Supabase de
     buildPostgrestInList(['2026001', 'user"quoted']),
     '"2026001","user\\"quoted"'
   );
+});
+
+test('status ajuan summary, filtering, workflow step info, and legacy WALI_ASUH permission migration work accurately', () => {
+  const db = createInitialDatabase();
+  const rekap = buildRekapOverview(
+    db.pejabat,
+    db.siswa,
+    db.indikator,
+    db.scores.Ganjil,
+    {
+      ...db.catatanRapor.Ganjil,
+      '2026001': {
+        catatanWali: '',
+        catatanWaliAsuh: '',
+        statusWorkflow: 'RETURNED_REVISION',
+        verifiedBy: '',
+        approvedBy: '',
+      },
+      '2026002': {
+        catatanWali: '',
+        catatanWaliAsuh: '',
+        statusWorkflow: 'APPROVED_WAKASEK',
+        verifiedBy: 'Wali Asrama',
+        approvedBy: 'Wakasek',
+      },
+    }
+  );
+
+  const summary = buildStatusAjuanSummary(rekap);
+  assert.equal(summary.total, 2);
+  assert.equal(summary.returned, 1);
+  assert.equal(summary.approved, 1);
+  assert.equal(summary.draft, 0);
+
+  const onlyReturned = filterStatusAjuanList(rekap, 'ALL', 'RETURNED_REVISION', '');
+  assert.equal(onlyReturned.length, 1);
+  assert.equal(onlyReturned[0].NIS, '2026001');
+
+  const searchZahra = filterStatusAjuanList(rekap, 'SRMA', 'APPROVED_WAKASEK', 'zahra');
+  assert.equal(searchZahra.length, 1);
+  assert.equal(searchZahra[0].NIS, '2026002');
+
+  const stepApproved = getWorkflowStepInfo('APPROVED_WAKASEK');
+  assert.equal(stepApproved.step, 3);
+  assert.equal(stepApproved.isVerified, true);
+  assert.equal(stepApproved.isApproved, true);
+  assert.equal(stepApproved.isReturned, false);
+
+  const stepReturned = getWorkflowStepInfo('RETURNED_REVISION');
+  assert.equal(stepReturned.step, 1);
+  assert.equal(stepReturned.isReturned, true);
+
+  // Legacy Menu_Perms_JSON without status_ajuan automatically unlocks status_ajuan for WALI_ASUH
+  const legacyPerms = getParsedMenuPerms({
+    Menu_Perms_JSON: JSON.stringify({
+      WALI_ASUH: ['dashboard', 'petunjuk', 'harian', 'bulanan', 'rapor'],
+    }),
+  });
+  assert.equal(legacyPerms.WALI_ASUH.includes('status_ajuan'), true);
+
+  // Explicit removal when another role keeps status_ajuan is respected
+  const customPerms = getParsedMenuPerms({
+    Menu_Perms_JSON: JSON.stringify({
+      WALI_ASUH: ['dashboard', 'bulanan'],
+      WALI_ASRAMA: ['dashboard', 'status_ajuan', 'verifikasi'],
+    }),
+  });
+  assert.equal(customPerms.WALI_ASUH.includes('status_ajuan'), false);
 });
 
 

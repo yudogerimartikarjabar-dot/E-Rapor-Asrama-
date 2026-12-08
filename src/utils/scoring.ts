@@ -240,6 +240,87 @@ export function formatWorkflowLabel(status: WorkflowStatus | string): string {
   return map[status] || status;
 }
 
+export function getWorkflowStepInfo(status: WorkflowStatus | string): {
+  step: 1 | 2 | 3;
+  isSubmitted: boolean;
+  isVerified: boolean;
+  isApproved: boolean;
+  isReturned: boolean;
+  label: string;
+} {
+  const s = String(status || 'DRAFT_INPUT');
+  const isReturned = s === 'RETURNED_REVISION';
+  const isApproved = s === 'APPROVED_WAKASEK';
+  const isVerified = s === 'VERIFIED_WALI_ASRAMA' || isApproved;
+  const isSubmitted = s === 'SUBMITTED_WALI_ASUH' || isVerified;
+  const step: 1 | 2 | 3 = isApproved ? 3 : isVerified ? 2 : 1;
+  return {
+    step,
+    isSubmitted,
+    isVerified,
+    isApproved,
+    isReturned,
+    label: formatWorkflowLabel(s),
+  };
+}
+
+export interface StatusAjuanSummary {
+  total: number;
+  draft: number;
+  submitted: number;
+  verified: number;
+  approved: number;
+  returned: number;
+}
+
+export function buildStatusAjuanSummary(rekapList: RekapSiswaItem[]): StatusAjuanSummary {
+  const summary: StatusAjuanSummary = {
+    total: rekapList.length,
+    draft: 0,
+    submitted: 0,
+    verified: 0,
+    approved: 0,
+    returned: 0,
+  };
+  rekapList.forEach((r) => {
+    switch (r.Status_Workflow) {
+      case 'SUBMITTED_WALI_ASUH':
+        summary.submitted++;
+        break;
+      case 'VERIFIED_WALI_ASRAMA':
+        summary.verified++;
+        break;
+      case 'APPROVED_WAKASEK':
+        summary.approved++;
+        break;
+      case 'RETURNED_REVISION':
+        summary.returned++;
+        break;
+      default:
+        summary.draft++;
+        break;
+    }
+  });
+  return summary;
+}
+
+export function filterStatusAjuanList(
+  rekapList: RekapSiswaItem[],
+  filterJenjang: 'ALL' | Jenjang,
+  filterStatus: 'ALL' | WorkflowStatus,
+  keyword = ''
+): RekapSiswaItem[] {
+  const q = keyword.trim().toLowerCase();
+  return rekapList.filter((r) => {
+    if (filterJenjang !== 'ALL' && r.Jenjang !== filterJenjang) return false;
+    if (filterStatus !== 'ALL' && r.Status_Workflow !== filterStatus) return false;
+    if (!q) return true;
+    return `${r.Nama_Siswa} ${r.NIS} ${r.Kelas} ${r.Kamar} ${r.Wali_Asuh}`
+      .toLowerCase()
+      .includes(q);
+  });
+}
+
 export function filterVerifikasiQueue(
   rekapList: RekapSiswaItem[],
   filterJenjang: 'ALL' | Jenjang
@@ -255,7 +336,20 @@ export function getParsedMenuPerms(school?: Partial<SchoolIdentity>): RolePermis
   if (school?.Menu_Perms_JSON) {
     try {
       const parsed = JSON.parse(school.Menu_Perms_JSON) as Partial<RolePermissionsMap>;
-      return { ...DEFAULT_ROLE_PERMS, ...parsed };
+      const merged: RolePermissionsMap = { ...DEFAULT_ROLE_PERMS, ...parsed };
+      const hasAnyStatusAjuan = Object.values(parsed).some(
+        (arr) => Array.isArray(arr) && arr.includes('status_ajuan')
+      );
+      if (!hasAnyStatusAjuan) {
+        (['WALI_ASUH', 'WALI_ASRAMA', 'WAKASEK'] as const).forEach((roleKey) => {
+          const list = Array.isArray(merged[roleKey]) ? [...merged[roleKey]] : [];
+          if (list.includes('bulanan') && !list.includes('status_ajuan')) {
+            list.push('status_ajuan');
+          }
+          merged[roleKey] = list;
+        });
+      }
+      return merged;
     } catch {
       return DEFAULT_ROLE_PERMS;
     }

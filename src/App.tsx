@@ -11,6 +11,7 @@ import { PetunjukTab } from './components/PetunjukTab';
 import { RaporTab } from './components/RaporTab';
 import { RekapKepsekTab } from './components/RekapKepsekTab';
 import { Sidebar } from './components/Sidebar';
+import { StatusAjuanTab } from './components/StatusAjuanTab';
 import { SupabaseConfigTab } from './components/SupabaseConfigTab';
 import { VerifikasiTab } from './components/VerifikasiTab';
 import { ASPEK_NAMES } from './data/seedData';
@@ -82,6 +83,7 @@ const ALL_TABS: TabKey[] = [
   'database',
   'harian',
   'bulanan',
+  'status_ajuan',
   'verifikasi',
   'rekap_kepsek',
   'rapor',
@@ -738,6 +740,25 @@ export default function App() {
                   showToast('Status verifikasi diajukan ke Wali Asrama!');
                 }
               );
+            }}
+            onOpenStatusAjuan={
+              allowedTabs.includes('status_ajuan') ? () => setActiveTab('status_ajuan') : undefined
+            }
+          />
+        )}
+
+        {activeTab === 'status_ajuan' && (
+          <StatusAjuanTab
+            semester={db.school.Semester || 'Ganjil'}
+            rekapList={rekapOverview}
+            onSelectStudentForInput={(nis) => {
+              setSelectedStudentNis(nis);
+              setActiveTab('bulanan');
+            }}
+            onOpenRapor={(nis) => {
+              setSelectedStudentNis(nis);
+              setRaporSemester(db.school.Semester || 'Ganjil');
+              setActiveTab('rapor');
             }}
           />
         )}

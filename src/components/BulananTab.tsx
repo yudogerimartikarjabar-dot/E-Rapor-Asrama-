@@ -1,10 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Info, Loader2, Save, Search, Send } from 'lucide-react';
+import {
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  Clock,
+  FileCheck2,
+  Info,
+  Loader2,
+  RotateCcw,
+  Save,
+  Search,
+  Send,
+} from 'lucide-react';
 import type { EraporDatabase, MonthlyScoreEntry, ScaleConfig, Siswa } from '../types/erapor';
 import {
   computeIndicatorRow,
   DEFAULT_SCALE_CONFIG,
   formatWorkflowLabel,
+  getWorkflowStepInfo,
   matchTierFromPct,
 } from '../utils/scoring';
 
@@ -16,6 +29,7 @@ interface BulananTabProps {
   onSelectNis: (nis: string) => void;
   onSaveScores: (nis: string, semester: string, entries: MonthlyScoreEntry[], silent?: boolean) => void;
   onSubmitVerification: (nis: string, semester: string) => void;
+  onOpenStatusAjuan?: () => void;
 }
 
 export const BulananTab: React.FC<BulananTabProps> = ({
@@ -26,6 +40,7 @@ export const BulananTab: React.FC<BulananTabProps> = ({
   onSelectNis,
   onSaveScores,
   onSubmitVerification,
+  onOpenStatusAjuan,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
@@ -90,11 +105,13 @@ export const BulananTab: React.FC<BulananTabProps> = ({
     };
   }, []);
 
-  const wfStatus =
+  const wfRecord =
     (activeStudent &&
       db.catatanRapor[semester] &&
-      db.catatanRapor[semester][activeStudent.NIS]?.statusWorkflow) ||
-    'DRAFT_INPUT';
+      db.catatanRapor[semester][activeStudent.NIS]) ||
+    null;
+  const wfStatus = wfRecord?.statusWorkflow || 'DRAFT_INPUT';
+  const stepInfo = getWorkflowStepInfo(wfStatus);
 
   const handleCellChange = (no: number, monthKey: 'Bln1' | 'Bln2' | 'Bln3' | 'Bln4' | 'Bln5' | 'Bln6', raw: string) => {
     let clean = raw;
@@ -223,6 +240,93 @@ export const BulananTab: React.FC<BulananTabProps> = ({
             </button>
           </div>
         </div>
+
+        {activeStudent && (
+          <div className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+            <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-blue-950">Status Proses Ajuan:</span>
+                <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 ${
+                      stepInfo.isReturned
+                        ? 'bg-rose-100 text-rose-700'
+                        : stepInfo.isSubmitted
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-white text-slate-700 border border-slate-300'
+                    }`}
+                  >
+                    {stepInfo.isReturned ? (
+                      <RotateCcw className="h-3 w-3" />
+                    ) : stepInfo.isSubmitted ? (
+                      <Check className="h-3 w-3" />
+                    ) : (
+                      <Clock className="h-3 w-3" />
+                    )}
+                    <span>1. Input &amp; Ajuan Wali Asuh</span>
+                  </span>
+                  <span className="text-slate-400">→</span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 ${
+                      stepInfo.isVerified
+                        ? 'bg-blue-700 text-white'
+                        : wfStatus === 'SUBMITTED_WALI_ASUH'
+                          ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                          : 'bg-white text-slate-400 border border-slate-200'
+                    }`}
+                  >
+                    <Check className="h-3 w-3" />
+                    <span>2. Verifikasi Wali Asrama</span>
+                  </span>
+                  <span className="text-slate-400">→</span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 ${
+                      stepInfo.isApproved
+                        ? 'bg-emerald-700 text-white'
+                        : wfStatus === 'VERIFIED_WALI_ASRAMA'
+                          ? 'bg-blue-100 text-blue-800 border border-blue-300'
+                          : 'bg-white text-slate-400 border border-slate-200'
+                    }`}
+                  >
+                    <CheckCheck className="h-3 w-3" />
+                    <span>3. Persetujuan 1 Wakasek</span>
+                  </span>
+                </div>
+              </div>
+
+              {onOpenStatusAjuan && (
+                <button
+                  type="button"
+                  onClick={onOpenStatusAjuan}
+                  className="inline-flex items-center gap-1.5 self-start rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-blue-900 hover:bg-blue-50 whitespace-nowrap md:self-auto"
+                >
+                  <FileCheck2 className="h-3.5 w-3.5" />
+                  <span>Lihat Status Semua Siswa</span>
+                </button>
+              )}
+            </div>
+
+            {(wfRecord?.verifiedBy || wfRecord?.approvedBy || stepInfo.isReturned) && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-200 pt-2 text-[11px]">
+                {wfRecord?.verifiedBy && (
+                  <span className="font-semibold text-blue-800">
+                    Diverifikasi: {wfRecord.verifiedBy}
+                  </span>
+                )}
+                {wfRecord?.approvedBy && (
+                  <span className="font-semibold text-emerald-800">
+                    Disetujui 1: {wfRecord.approvedBy}
+                  </span>
+                )}
+                {stepInfo.isReturned && (
+                  <span className="font-semibold text-rose-700">
+                    Rapor dikembalikan untuk revisi. Periksa kembali skor di bawah lalu klik Ajukan Verifikasi Nilai.
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="max-h-[65vh] overflow-x-auto rounded-xl border border-slate-300">
           <table className="w-full border-collapse text-left text-xs">
