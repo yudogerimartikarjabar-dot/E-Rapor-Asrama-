@@ -14,6 +14,7 @@ import type {
   WorkflowStatus,
 } from '../types/erapor';
 import { computeIndicatorRow, getParsedScaleConfig } from './scoring';
+import { DEFAULT_SUPABASE_CONFIG } from './supabaseSync';
 
 const STORAGE_KEY = 'erapor_asrama_db_v1';
 const SESSION_KEY = 'erapor_asrama_session_v1';
@@ -24,17 +25,21 @@ export function loadSupabaseConfig(): SupabaseConfig {
     const raw = localStorage.getItem(SUPABASE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<SupabaseConfig>;
-      return {
-        url: parsed.url || '',
-        anonKey: parsed.anonKey || '',
-        autoSync: Boolean(parsed.autoSync),
-        lastSyncAt: parsed.lastSyncAt,
-      };
+      const url = String(parsed.url || '').trim();
+      const anonKey = String(parsed.anonKey || '').trim();
+      if (url && anonKey) {
+        return {
+          url,
+          anonKey,
+          autoSync: parsed.autoSync !== undefined ? Boolean(parsed.autoSync) : DEFAULT_SUPABASE_CONFIG.autoSync,
+          lastSyncAt: parsed.lastSyncAt,
+        };
+      }
     }
   } catch {
     // ignore
   }
-  return { url: '', anonKey: '', autoSync: false };
+  return { ...DEFAULT_SUPABASE_CONFIG };
 }
 
 export function saveSupabaseConfig(cfg: SupabaseConfig): void {
@@ -51,7 +56,7 @@ export function clearSupabaseConfig(): SupabaseConfig {
   } catch {
     // ignore
   }
-  return { url: '', anonKey: '', autoSync: false };
+  return { ...DEFAULT_SUPABASE_CONFIG };
 }
 
 function dedupeByKey<T>(items: T[], getKey: (item: T, index: number) => string): T[] {

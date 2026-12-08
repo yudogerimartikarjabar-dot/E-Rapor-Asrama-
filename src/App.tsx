@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, XCircle } from 'lucide-react';
 import { BulananTab } from './components/BulananTab';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -113,6 +113,9 @@ export default function App() {
   const [selectedStudentNis, setSelectedStudentNis] = useState<string>('');
   const [raporSemester, setRaporSemester] = useState<string>(db.school.Semester || 'Ganjil');
   const [supabaseConfig, setSupabaseConfig] = useState<SupabaseConfig>(() => loadSupabaseConfig());
+  const [cloudBootstrapped, setCloudBootstrapped] = useState(false);
+  const skipNextAutoPushRef = useRef(true);
+  const lastSyncedDbJsonRef = useRef<string>('');
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
     open: boolean;
@@ -137,20 +140,55 @@ export default function App() {
       db.school.Judul_Web || 'E-Rapor Asrama Sekolah Rakyat Terintegrasi 16 Bandung';
   }, [db.school.Judul_Web]);
 
-  // Background auto-sync to Supabase when enabled & configured
+  // Initial pull from Supabase on startup so any device reads the live cloud database immediately
   useEffect(() => {
+    let cancelled = false;
+    if (!validateSupabaseConfig(supabaseConfig).valid) {
+      setCloudBootstrapped(true);
+      return;
+    }
+    setCloudBootstrapped(false);
+    (async () => {
+      const res = await pullDatabaseFromSupabase(supabaseConfig, loadDatabase());
+      if (cancelled) return;
+      if (res.ok && res.db) {
+        const cleaned = sanitizeDatabase(res.db);
+        lastSyncedDbJsonRef.current = JSON.stringify(cleaned);
+        skipNextAutoPushRef.current = true;
+        saveDatabase(cleaned);
+        setDb(cleaned);
+        if (cleaned.school.Semester) {
+          setRaporSemester(cleaned.school.Semester);
+        }
+      }
+      setCloudBootstrapped(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [supabaseConfig.url, supabaseConfig.anonKey]);
+
+  // Background auto-sync to Supabase only after initial pull completes and user changes data
+  useEffect(() => {
+    if (!cloudBootstrapped) return;
     if (!supabaseConfig.autoSync) return;
     if (!validateSupabaseConfig(supabaseConfig).valid) return;
+    const currentJson = JSON.stringify(db);
+    if (skipNextAutoPushRef.current || currentJson === lastSyncedDbJsonRef.current) {
+      skipNextAutoPushRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(async () => {
       const res = await pushDatabaseToSupabase(supabaseConfig, db);
       if (res.ok) {
+        lastSyncedDbJsonRef.current = currentJson;
         const updatedCfg = { ...supabaseConfig, lastSyncAt: new Date().toISOString() };
         saveSupabaseConfig(updatedCfg);
         setSupabaseConfig(updatedCfg);
       }
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [db, supabaseConfig.autoSync, supabaseConfig.url, supabaseConfig.anonKey]);
+  }, [db, cloudBootstrapped, supabaseConfig.autoSync, supabaseConfig.url, supabaseConfig.anonKey]);
 
   // Idle timer (5 min)
   useEffect(() => {
@@ -632,9 +670,9 @@ export default function App() {
               showToast('Konfigurasi Supabase berhasil disimpan.');
             }}
             onResetConfig={() => {
-              const cleared = clearSupabaseConfig();
-              setSupabaseConfig(cleared);
-              showToast('Konfigurasi Supabase berhasil direset.');
+              const restored = clearSupabaseConfig();
+              setSupabaseConfig(restored);
+              showToast('Konfigurasi Supabase dikembalikan ke pengaturan default.');
             }}
             onTestConnection={async (cfg) => {
               const res = await testSupabaseConnection(cfg);
@@ -644,6 +682,7 @@ export default function App() {
             onPushToSupabase={async (cfg) => {
               const res = await pushDatabaseToSupabase(cfg, db);
               if (res.ok) {
+                lastSyncedDbJsonRef.current = JSON.stringify(db);
                 const updatedCfg = { ...cfg, lastSyncAt: new Date().toISOString() };
                 saveSupabaseConfig(updatedCfg);
                 setSupabaseConfig(updatedCfg);
@@ -657,6 +696,8 @@ export default function App() {
                   const res = await pullDatabaseFromSupabase(cfg, db);
                   if (res.ok && res.db) {
                     const cleanDb = sanitizeDatabase(res.db);
+                    lastSyncedDbJsonRef.current = JSON.stringify(cleanDb);
+                    skipNextAutoPushRef.current = true;
                     saveDatabase(cleanDb);
                     setDb(cleanDb);
                     const updatedCfg = { ...cfg, lastSyncAt: new Date().toISOString() };

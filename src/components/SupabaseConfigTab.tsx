@@ -17,7 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { SupabaseConfig } from '../types/erapor';
-import { SUPABASE_SQL_SCRIPT, validateSupabaseConfig } from '../utils/supabaseSync';
+import { DEFAULT_SUPABASE_CONFIG, SUPABASE_SQL_SCRIPT, validateSupabaseConfig } from '../utils/supabaseSync';
 
 interface SupabaseConfigTabProps {
   config: SupabaseConfig;
@@ -269,16 +269,16 @@ export const SupabaseConfigTab: React.FC<SupabaseConfigTabProps> = ({
             <button
               type="button"
               onClick={() => {
-                setUrl('');
-                setAnonKey('');
-                setAutoSync(false);
+                setUrl(DEFAULT_SUPABASE_CONFIG.url);
+                setAnonKey(DEFAULT_SUPABASE_CONFIG.anonKey);
+                setAutoSync(DEFAULT_SUPABASE_CONFIG.autoSync);
                 setTestResult(null);
                 onResetConfig();
               }}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-200 px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-300 whitespace-nowrap"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset Konfigurasi</span>
+              <span>Reset ke Default</span>
             </button>
           </div>
         </form>

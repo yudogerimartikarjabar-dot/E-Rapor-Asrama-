@@ -14,6 +14,12 @@ import type {
 } from '../types/erapor';
 import { getParsedScaleConfig } from './scoring';
 
+export const DEFAULT_SUPABASE_CONFIG: SupabaseConfig = {
+  url: 'https://gbbiqgtlzyoiradfgqfk.supabase.co',
+  anonKey: 'sb_publishable_rUKi7Nvgkpqo7bQZd3WWcg_RZ__FRC0',
+  autoSync: true,
+};
+
 export const SUPABASE_SQL_SCRIPT = `-- ============================================================================
 -- SKRIP SQL SETUP SUPABASE — E-RAPOR ASRAMA SEKOLAH RAKYAT TERINTEGRASI 16 BANDUNG
 -- Jalankan seluruh skrip ini di Supabase Dashboard -> SQL Editor -> New Query

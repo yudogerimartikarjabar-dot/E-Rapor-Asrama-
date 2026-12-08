@@ -20,11 +20,12 @@ import {
 } from './scoring';
 import {
   buildSupabaseHeaders,
+  DEFAULT_SUPABASE_CONFIG,
   normalizeSupabaseUrl,
   SUPABASE_SQL_SCRIPT,
   validateSupabaseConfig,
 } from './supabaseSync';
-import { sanitizeDatabase } from './storage';
+import { clearSupabaseConfig, loadSupabaseConfig, sanitizeDatabase } from './storage';
 
 test('convertScale1to4To100 converts and clamps scale 1-4 into 10-100', () => {
   assert.equal(convertScale1to4To100(4), 100);
@@ -489,6 +490,21 @@ test('extractTabularRowsFromMatrices and mergeImportedSiswaRows handle title row
   assert.equal(bagasAfter?.Foto_URL, 'https://example.com/bagas.jpg');
   assert.equal(bagasAfter?.Alamat, 'Jl. Asia Afrika');
   assert.equal(bagasAfter?.Jenjang, 'SRMA');
+});
+
+test('DEFAULT_SUPABASE_CONFIG provides valid built-in credentials on any device', () => {
+  assert.equal(DEFAULT_SUPABASE_CONFIG.url, 'https://gbbiqgtlzyoiradfgqfk.supabase.co');
+  assert.equal(DEFAULT_SUPABASE_CONFIG.anonKey, 'sb_publishable_rUKi7Nvgkpqo7bQZd3WWcg_RZ__FRC0');
+  assert.equal(DEFAULT_SUPABASE_CONFIG.autoSync, true);
+  assert.equal(validateSupabaseConfig(DEFAULT_SUPABASE_CONFIG).valid, true);
+
+  const loaded = loadSupabaseConfig();
+  assert.equal(loaded.url, DEFAULT_SUPABASE_CONFIG.url);
+  assert.equal(loaded.anonKey, DEFAULT_SUPABASE_CONFIG.anonKey);
+  assert.equal(loaded.autoSync, true);
+
+  const reset = clearSupabaseConfig();
+  assert.deepEqual(reset, DEFAULT_SUPABASE_CONFIG);
 });
 
 
