@@ -48,7 +48,7 @@ const ROLE_LABELS: Record<string, string> = {
 
 const SCOPE_LABELS: Record<string, string> = {
   ADMIN: 'Akses penuh seluruh data SRMP & SRMA, pengaturan indikator, serta manajemen akun.',
-  WALI_ASUH: 'Khusus anak asuh binaan Anda sendiri (Catatan Harian, Input Skor Bulanan, dan Cetak Rapor).',
+  WALI_ASUH: 'Akses penuh penilaian seluruh peserta didik SRMP & SRMA (Catatan Harian, Input Skor Bulanan, dan Cetak Rapor).',
   WALI_ASRAMA: 'Mengisi & mengedit penilaian, serta memverifikasi rapor keasramaan.',
   WAKASEK: 'Mengisi/mengedit penilaian, memberikan Persetujuan 1, dan memantau rekapitulasi.',
   KEPALA_SEKOLAH: 'Memantau ringkasan eksekutif, peringkat, dan pengesahan rapor seluruh jenjang.',

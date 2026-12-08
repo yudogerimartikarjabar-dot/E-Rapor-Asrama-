@@ -98,7 +98,7 @@ const PERM_MENUS: Array<{ key: PermissionKey; label: string }> = [
 ];
 
 const PERM_ROLES: Array<{ key: Exclude<Role, 'ADMIN'>; label: string }> = [
-  { key: 'WALI_ASUH', label: 'Wali Asuh (Khusus Anak Asuhnya)' },
+  { key: 'WALI_ASUH', label: 'Wali Asuh (Semua Peserta Didik)' },
   { key: 'WALI_ASRAMA', label: 'Wali Asrama (Verifikator)' },
   { key: 'WAKASEK', label: 'Wakasek Asrama (Persetujuan 1)' },
   { key: 'KEPALA_SEKOLAH', label: 'Kepala Sekolah (Pimpinan)' },

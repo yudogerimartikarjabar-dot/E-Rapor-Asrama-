@@ -61,7 +61,7 @@ test('computeIndicatorRow computes average, rounded score, predikat, and descrip
   assert.equal(res.deskripsi, ind1?.Desc_4);
 });
 
-test('filterSiswaByRole isolates WALI_ASUH to their own assigned students', () => {
+test('filterSiswaByRole gives WALI_ASUH and all roles full synced access to every student in database', () => {
   const db = createInitialDatabase();
   const rizkiStudents = filterSiswaByRole(db.siswa, {
     Username: 'rizki',
@@ -69,9 +69,15 @@ test('filterSiswaByRole isolates WALI_ASUH to their own assigned students', () =
     ID_Pejabat: 'PJ-05',
     Nama_Tampilan: 'Rizki',
   });
-  assert.equal(rizkiStudents.length, 1);
-  assert.equal(rizkiStudents[0].NIS, '2026001');
-  assert.equal(rizkiStudents[0].Jenjang, 'SRMP');
+  assert.equal(rizkiStudents.length, db.siswa.length);
+
+  const unassignedWaliAsuhStudents = filterSiswaByRole(db.siswa, {
+    Username: 'wali_baru',
+    Role: 'WALI_ASUH',
+    ID_Pejabat: '',
+    Nama_Tampilan: 'Wali Baru',
+  });
+  assert.equal(unassignedWaliAsuhStudents.length, db.siswa.length);
 
   const adminStudents = filterSiswaByRole(db.siswa, {
     Username: 'admin',
@@ -79,7 +85,7 @@ test('filterSiswaByRole isolates WALI_ASUH to their own assigned students', () =
     ID_Pejabat: 'PJ-02',
     Nama_Tampilan: 'Admin',
   });
-  assert.equal(adminStudents.length, 2);
+  assert.equal(adminStudents.length, db.siswa.length);
 });
 
 test('filterStudentsBySearch filters accurately by mode and jenjang', () => {

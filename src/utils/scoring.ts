@@ -271,10 +271,8 @@ export function canUserUploadPhoto(user: SessionUser | null, school?: Partial<Sc
   return allowed.includes('upload_foto');
 }
 
-export function filterSiswaByRole(siswaList: Siswa[], user: SessionUser | null): Siswa[] {
-  if (!user || user.Role !== 'WALI_ASUH') return siswaList;
-  const waliAsuhId = String(user.ID_Pejabat || '').trim();
-  return siswaList.filter((s) => String(s.ID_Wali_Asuh || '').trim() === waliAsuhId);
+export function filterSiswaByRole(siswaList: Siswa[], _user: SessionUser | null): Siswa[] {
+  return siswaList;
 }
 
 export function filterStudentsBySearch(

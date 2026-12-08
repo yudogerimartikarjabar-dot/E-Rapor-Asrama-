@@ -403,13 +403,7 @@ export default function App() {
     [db.siswa, currentUser]
   );
 
-  const visibleCatatanHarian = useMemo(() => {
-    const allowedSet = new Set(visibleStudents.map((s) => s.NIS));
-    if (currentUser?.Role === 'WALI_ASUH') {
-      return db.catatanHarian.filter((c) => allowedSet.has(c.NIS));
-    }
-    return db.catatanHarian;
-  }, [db.catatanHarian, visibleStudents, currentUser]);
+  const visibleCatatanHarian = db.catatanHarian;
 
   const effectiveSelectedNis = useMemo(() => {
     if (selectedStudentNis && visibleStudents.some((s) => s.NIS === selectedStudentNis)) {
