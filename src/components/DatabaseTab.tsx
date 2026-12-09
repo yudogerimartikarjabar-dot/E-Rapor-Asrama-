@@ -226,6 +226,25 @@ export const DatabaseTab: React.FC<DatabaseTabProps> = ({
     }
   }, [db.pejabat, siswaEditMode]);
 
+  useEffect(() => {
+    if (indEditMode) return;
+    setIndForm((prev) => {
+      const defs = extractAspekDefs(db.indikator, prev.Jenjang);
+      const maxNo = db.indikator
+        .filter((i) => i.Jenjang === prev.Jenjang)
+        .reduce((mx, i) => Math.max(mx, Number(i.No) || 0), 0);
+      const hasKode = defs.some((a) => a.kode === prev.Kode_Aspek);
+      return {
+        ...prev,
+        No: maxNo + 1,
+        Kode_Aspek: hasKode ? prev.Kode_Aspek : defs[0]?.kode || '1',
+        Aspek: hasKode
+          ? defs.find((a) => a.kode === prev.Kode_Aspek)?.name || prev.Aspek
+          : defs[0]?.name || '',
+      };
+    });
+  }, [db.indikator, indEditMode]);
+
   const pjMap = useMemo(() => {
     const m = new Map<string, string>();
     db.pejabat.forEach((p) => m.set(p.ID, p.Nama_Lengkap));
@@ -310,16 +329,37 @@ export const DatabaseTab: React.FC<DatabaseTabProps> = ({
     const inputEl = e.currentTarget;
     const file = inputEl.files?.[0];
     if (!file) return;
+    const defaultIndJg: Jenjang = filterIndJg === 'SRMA' ? 'SRMA' : 'SRMP';
+    const defaultSiswaJg: Jenjang = filterSiswaJg === 'SRMA' ? 'SRMA' : 'SRMP';
+    const isCsv = file.name.toLowerCase().endsWith('.csv');
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
         const data = new Uint8Array(evt.target?.result as ArrayBuffer);
-        const wb = XLSX.read(data, { type: 'array' });
-        const sheetMatrices = wb.SheetNames.map((name) => ({
+        let wb = XLSX.read(data, { type: 'array' });
+        let sheetMatrices = wb.SheetNames.map((name) => ({
           name,
           rows: XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, defval: '' }),
         }));
-        const rows = extractTabularRowsFromMatrices(sheetMatrices, type);
+        let rows = extractTabularRowsFromMatrices(sheetMatrices, type);
+        if (isCsv) {
+          const firstSheetRows = sheetMatrices[0]?.rows || [];
+          const looksSemicolonSeparated =
+            firstSheetRows.length > 0 &&
+            firstSheetRows.every((r) => Array.isArray(r) && r.length <= 1) &&
+            String(firstSheetRows[0]?.[0] ?? '').includes(';');
+          if (looksSemicolonSeparated || rows.length === 0) {
+            const text = new TextDecoder('utf-8').decode(data);
+            if (text.includes(';')) {
+              wb = XLSX.read(text, { type: 'string', FS: ';' });
+              sheetMatrices = wb.SheetNames.map((name) => ({
+                name,
+                rows: XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, defval: '' }),
+              }));
+              rows = extractTabularRowsFromMatrices(sheetMatrices, type);
+            }
+          }
+        }
         if (!rows.length) {
           onNotify('File Excel kosong atau header kolom tidak dikenali.', true);
           return;
@@ -327,12 +367,15 @@ export const DatabaseTab: React.FC<DatabaseTabProps> = ({
         if (type === 'indikator') {
           onBulkImport(type, rows, {
             replaceImportedJenjang: replaceOnImportInd,
-            defaultJenjang: filterIndJg === 'SRMA' ? 'SRMA' : 'SRMP',
+            defaultJenjang: defaultIndJg,
           });
+          setFilterIndJg('ALL');
         } else if (type === 'siswa') {
           onBulkImport(type, rows, {
-            defaultJenjang: filterSiswaJg === 'SRMA' ? 'SRMA' : 'SRMP',
+            defaultJenjang: defaultSiswaJg,
           });
+          setSearchKeyword('');
+          setFilterSiswaJg('ALL');
         } else {
           onBulkImport(type, rows);
         }
@@ -1289,6 +1332,7 @@ export const DatabaseTab: React.FC<DatabaseTabProps> = ({
               <span>Impor Excel</span>
               <input
                 type="file"
+                aria-label="Impor Excel Pejabat Asrama"
                 accept=".xlsx,.xls,.csv"
                 onChange={(e) => handleExcelFile(e, 'pejabat')}
                 className="hidden"
@@ -1468,6 +1512,7 @@ export const DatabaseTab: React.FC<DatabaseTabProps> = ({
               <span>Impor Excel</span>
               <input
                 type="file"
+                aria-label="Impor Excel Akun Pengguna"
                 accept=".xlsx,.xls,.csv"
                 onChange={(e) => handleExcelFile(e, 'akun')}
                 className="hidden"
@@ -1677,6 +1722,7 @@ export const DatabaseTab: React.FC<DatabaseTabProps> = ({
               <span>Impor Excel</span>
               <input
                 type="file"
+                aria-label="Impor Excel Peserta Didik"
                 accept=".xlsx,.xls,.csv"
                 onChange={(e) => handleExcelFile(e, 'siswa')}
                 className="hidden"

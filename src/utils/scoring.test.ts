@@ -19,7 +19,9 @@ import {
   getParsedScaleConfig,
   getWorkflowStepInfo,
   groupIndikatorsByAspek,
+  mergeImportedAkunRows,
   mergeImportedIndikatorRows,
+  mergeImportedPejabatRows,
   mergeImportedSiswaRows,
 } from './scoring';
 import {
@@ -36,6 +38,7 @@ import {
   deletePejabatById,
   deleteSiswaByNis,
   loadSupabaseConfig,
+  pruneOrphanScoresByIndikator,
   recalculateCachedScoresForDb,
   reconcileSessionUser,
   sanitizeDatabase,
@@ -686,6 +689,102 @@ test('status ajuan summary, filtering, workflow step info, and legacy WALI_ASUH 
   });
   assert.equal(customPerms.WALI_ASUH.includes('status_ajuan'), false);
 });
+
+test('mergeImportedPejabatRows & mergeImportedAkunRows handle aliases, account sync, and role normalization', () => {
+  const db = createInitialDatabase();
+  const pjRes = mergeImportedPejabatRows(db.pejabat, db.akunList, [
+    {
+      Jabatan: 'Wali Asuh SRMP',
+      'Nama Lengkap': 'Rizki Pratama, M.Pd.',
+      NIP: '199506202022031004',
+      Unit: 'Kamar A1-A2',
+    },
+    {
+      'Jabatan Struktural': 'Wali Asuh SRMA',
+      'Nama Pembina': 'Dewi Kartika, S.Pd.',
+      'Unit Kerja': 'Kamar B3',
+    },
+    {
+      'Nama Lengkap': 'Jumlah',
+    },
+  ]);
+
+  assert.equal(pjRes.updated, 1);
+  assert.equal(pjRes.added, 1);
+  assert.equal(pjRes.skipped, 1);
+  // Linked non-ADMIN akun display name updates automatically
+  assert.equal(
+    pjRes.nextAkunList.find((a) => a.Username === 'rizki')?.Nama_Tampilan,
+    'Rizki Pratama, M.Pd.'
+  );
+  const dewi = pjRes.nextPejabat.find((p) => p.Nama_Lengkap === 'Dewi Kartika, S.Pd.');
+  assert.ok(dewi);
+
+  const akunRes = mergeImportedAkunRows(pjRes.nextAkunList, pjRes.nextPejabat, [
+    {
+      Username: 'dewi_asuh',
+      'Kata Sandi': 'rahasia26',
+      'Hak Akses': 'Wali Asuh SRMA',
+      Pejabat: 'Dewi Kartika, S.Pd.',
+      Status: 'Aktif',
+    },
+    {
+      Username: 'budi',
+      Peran: 'Wali Asrama',
+      Status: 'nonaktif',
+    },
+    {
+      Username: 'Total',
+    },
+  ]);
+
+  assert.equal(akunRes.added, 1);
+  assert.equal(akunRes.updated, 1);
+  assert.equal(akunRes.skipped, 1);
+  const dewiAkun = akunRes.nextAkunList.find((a) => a.Username === 'dewi_asuh');
+  assert.equal(dewiAkun?.Role, 'WALI_ASUH');
+  assert.equal(dewiAkun?.ID_Pejabat, dewi.ID);
+  assert.equal(dewiAkun?.Nama_Tampilan, 'Dewi Kartika, S.Pd.');
+  assert.equal(akunRes.nextAkunList.find((a) => a.Username === 'budi')?.Status, 'Non-Aktif');
+});
+
+test('extractTabularRowsFromMatrices infers SRMA indikator sheet with empty extra tabs and prunes orphan scores on replace', () => {
+  const db = createInitialDatabase();
+  const rows = extractTabularRowsFromMatrices(
+    [
+      { name: 'Sheet Kosong', rows: [[], ['']] },
+      {
+        name: 'Indikator SRMA',
+        rows: [
+          ['MASTER INDIKATOR PENILAIAN ASRAMA'],
+          ['No Indikator', 'Aspek Penilaian', 'Sub-Aspek', 'Rumusan Indikator', 'Skor 4', 'Skor 3', 'Skor 2', 'Skor 1'],
+          [1, '1. Kemandirian Baru', 'a. Kebersihan', 'Merapikan kamar mandiri', 'Selalu rapi', 'Rapi', 'Cukup', 'Perlu binaan'],
+          [2, '2. Kepemimpinan Baru', 'a. Tanggung Jawab', 'Memimpin piket harian', 'Selalu memimpin', 'Sering', 'Cukup', 'Kurang'],
+        ],
+      },
+    ],
+    'indikator'
+  );
+
+  assert.equal(rows.length, 2);
+  const merged = mergeImportedIndikatorRows(db.indikator, rows, ASPEK_NAMES, {
+    replaceImportedJenjang: true,
+    defaultJenjang: 'SRMP',
+  });
+  assert.deepEqual(merged.replacedJenjangs, ['SRMA']);
+  assert.equal(merged.nextIndikator.filter((i) => i.Jenjang === 'SRMA').length, 2);
+  assert.equal(merged.nextIndikator.filter((i) => i.Jenjang === 'SRMP').length, 23);
+
+  const pruned = pruneOrphanScoresByIndikator(
+    { ...db, indikator: merged.nextIndikator },
+    merged.replacedJenjangs
+  );
+  // Zahra (2026002, SRMA) only keeps indicator #1 & #2, old #3..#20 are pruned; Zaki (2026001, SRMP) keeps all SRMP scores
+  const zahraScoreKeys = Object.keys(pruned.scores.Ganjil?.['2026002'] || {}).map(Number);
+  assert.ok(zahraScoreKeys.every((k) => k <= 2));
+  assert.ok(Object.keys(pruned.scores.Ganjil?.['2026001'] || {}).length > 2);
+});
+
 
 
 

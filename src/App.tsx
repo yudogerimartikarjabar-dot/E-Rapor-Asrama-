@@ -35,7 +35,9 @@ import {
   filterSiswaByRole,
   getParsedMenuPerms,
   getParsedScaleConfig,
+  mergeImportedAkunRows,
   mergeImportedIndikatorRows,
+  mergeImportedPejabatRows,
   mergeImportedSiswaRows,
 } from './utils/scoring';
 import {
@@ -52,6 +54,7 @@ import {
   loadSavedSession,
   loadSupabaseConfig,
   persistSession,
+  pruneOrphanScoresByIndikator,
   recalculateCachedScoresForDb,
   reconcileSessionUser,
   sanitizeDatabase,
@@ -124,6 +127,8 @@ export default function App() {
   const lastSyncedDbJsonRef = useRef<string>('');
   const hasPendingLocalChangeRef = useRef(false);
   const isSyncingCloudRef = useRef(false);
+  const pendingCloudPushRef = useRef(false);
+  const localMutationSeqRef = useRef(0);
   const lastPullAtRef = useRef(0);
   const dbRef = useRef(db);
   const supabaseConfigRef = useRef(supabaseConfig);
@@ -147,21 +152,76 @@ export default function App() {
     setConfirmDialog({ open: true, message, onConfirm });
   }, []);
 
+  const flushCloudPush = useCallback(async () => {
+    const cfg = supabaseConfigRef.current;
+    if (!cfg.autoSync || !validateSupabaseConfig(cfg).valid) return;
+    if (isSyncingCloudRef.current) {
+      pendingCloudPushRef.current = true;
+      return;
+    }
+    pendingCloudPushRef.current = false;
+    const snapshot = dbRef.current;
+    const snapshotJson = JSON.stringify(snapshot);
+    if (snapshotJson === lastSyncedDbJsonRef.current) {
+      hasPendingLocalChangeRef.current = false;
+      return;
+    }
+    isSyncingCloudRef.current = true;
+    try {
+      const res = await pushDatabaseToSupabase(cfg, snapshot);
+      if (res.ok) {
+        lastSyncedDbJsonRef.current = snapshotJson;
+        if (JSON.stringify(dbRef.current) === snapshotJson) {
+          hasPendingLocalChangeRef.current = false;
+        } else {
+          pendingCloudPushRef.current = true;
+        }
+        const updatedCfg = {
+          ...supabaseConfigRef.current,
+          lastSyncAt: new Date().toISOString(),
+        };
+        saveSupabaseConfig(updatedCfg);
+        setSupabaseConfig(updatedCfg);
+      }
+    } finally {
+      isSyncingCloudRef.current = false;
+      if (pendingCloudPushRef.current) {
+        pendingCloudPushRef.current = false;
+        window.setTimeout(() => {
+          void flushCloudPush();
+        }, 200);
+      }
+    }
+  }, []);
+
   const syncPullFromCloud = useCallback(
     async (
       cfg: SupabaseConfig,
       options: { force?: boolean; currentFallback?: EraporDatabase } = {}
     ): Promise<EraporDatabase | null> => {
       if (!validateSupabaseConfig(cfg).valid) return null;
-      if (!options.force && (isSyncingCloudRef.current || hasPendingLocalChangeRef.current)) {
+      if (
+        !options.force &&
+        (isSyncingCloudRef.current ||
+          hasPendingLocalChangeRef.current ||
+          pendingCloudPushRef.current)
+      ) {
         return null;
       }
+      const seqAtStart = localMutationSeqRef.current;
       isSyncingCloudRef.current = true;
       try {
         const baseDb = options.currentFallback || dbRef.current;
         const res = await pullDatabaseFromSupabase(cfg, baseDb);
         lastPullAtRef.current = Date.now();
         if (!res.ok || !res.db) return null;
+        if (
+          seqAtStart !== localMutationSeqRef.current ||
+          hasPendingLocalChangeRef.current ||
+          pendingCloudPushRef.current
+        ) {
+          return null;
+        }
         const cleaned = sanitizeDatabase(res.db);
         const cleanedJson = JSON.stringify(cleaned);
         lastSyncedDbJsonRef.current = cleanedJson;
@@ -177,9 +237,15 @@ export default function App() {
         return cleaned;
       } finally {
         isSyncingCloudRef.current = false;
+        if (pendingCloudPushRef.current) {
+          pendingCloudPushRef.current = false;
+          window.setTimeout(() => {
+            void flushCloudPush();
+          }, 200);
+        }
       }
     },
-    []
+    [flushCloudPush]
   );
 
   // Update browser document title when school brand changes
@@ -269,33 +335,29 @@ export default function App() {
     const currentJson = JSON.stringify(db);
     if (skipNextAutoPushRef.current || currentJson === lastSyncedDbJsonRef.current) {
       skipNextAutoPushRef.current = false;
-      hasPendingLocalChangeRef.current = false;
+      if (currentJson === lastSyncedDbJsonRef.current) {
+        hasPendingLocalChangeRef.current = false;
+      }
       return;
     }
+    localMutationSeqRef.current += 1;
     hasPendingLocalChangeRef.current = true;
+    lastPullAtRef.current = Date.now();
     const cfg = supabaseConfigRef.current;
     if (!cfg.autoSync || !validateSupabaseConfig(cfg).valid) return;
 
-    const timer = window.setTimeout(async () => {
-      if (isSyncingCloudRef.current) return;
-      isSyncingCloudRef.current = true;
-      try {
-        const res = await pushDatabaseToSupabase(cfg, db);
-        if (res.ok) {
-          lastSyncedDbJsonRef.current = currentJson;
-          if (JSON.stringify(dbRef.current) === currentJson) {
-            hasPendingLocalChangeRef.current = false;
-          }
-          const updatedCfg = { ...cfg, lastSyncAt: new Date().toISOString() };
-          saveSupabaseConfig(updatedCfg);
-          setSupabaseConfig(updatedCfg);
-        }
-      } finally {
-        isSyncingCloudRef.current = false;
-      }
-    }, 1200);
+    const timer = window.setTimeout(() => {
+      void flushCloudPush();
+    }, 800);
     return () => window.clearTimeout(timer);
-  }, [db, cloudBootstrapped, supabaseConfig.autoSync, supabaseConfig.url, supabaseConfig.anonKey]);
+  }, [
+    db,
+    cloudBootstrapped,
+    supabaseConfig.autoSync,
+    supabaseConfig.url,
+    supabaseConfig.anonKey,
+    flushCloudPush,
+  ]);
 
   // Live cloud refresh on window focus, tab visibility, and periodic interval
   useEffect(() => {
@@ -304,6 +366,7 @@ export default function App() {
 
     const triggerPull = () => {
       if (Date.now() - lastPullAtRef.current < 4000) return;
+      if (hasPendingLocalChangeRef.current || pendingCloudPushRef.current) return;
       void syncPullFromCloud(supabaseConfigRef.current);
     };
 
@@ -311,33 +374,19 @@ export default function App() {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         triggerPull();
-      } else if (
-        hasPendingLocalChangeRef.current &&
-        !isSyncingCloudRef.current &&
-        validateSupabaseConfig(supabaseConfigRef.current).valid
-      ) {
-        const snapshot = dbRef.current;
-        const snapshotJson = JSON.stringify(snapshot);
-        isSyncingCloudRef.current = true;
-        void pushDatabaseToSupabase(supabaseConfigRef.current, snapshot)
-          .then((res) => {
-            if (res.ok) {
-              lastSyncedDbJsonRef.current = snapshotJson;
-              if (JSON.stringify(dbRef.current) === snapshotJson) {
-                hasPendingLocalChangeRef.current = false;
-              }
-            }
-          })
-          .finally(() => {
-            isSyncingCloudRef.current = false;
-          });
+      } else if (hasPendingLocalChangeRef.current) {
+        void flushCloudPush();
       }
     };
 
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      if (
+        document.visibilityState === 'visible' &&
+        !hasPendingLocalChangeRef.current &&
+        !pendingCloudPushRef.current
+      ) {
         void syncPullFromCloud(supabaseConfigRef.current);
       }
     }, 30000);
@@ -347,7 +396,14 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(intervalId);
     };
-  }, [cloudBootstrapped, supabaseConfig.autoSync, supabaseConfig.url, supabaseConfig.anonKey, syncPullFromCloud]);
+  }, [
+    cloudBootstrapped,
+    supabaseConfig.autoSync,
+    supabaseConfig.url,
+    supabaseConfig.anonKey,
+    syncPullFromCloud,
+    flushCloudPush,
+  ]);
 
   // Idle timer (5 min)
   useEffect(() => {
@@ -583,76 +639,66 @@ export default function App() {
               });
             }}
             onBulkImport={(type, rows, options) => {
-              const pickField = (r: Record<string, unknown>, ...keys: string[]): string => {
-                for (const k of keys) {
-                  if (r[k] !== undefined && r[k] !== null && String(r[k]).trim() !== '') {
-                    return String(r[k]).trim();
-                  }
-                }
-                const normLookup = new Map<string, string>();
-                Object.entries(r).forEach(([k, v]) => {
-                  if (v === undefined || v === null) return;
-                  const s = String(v).trim();
-                  if (!s) return;
-                  const nk = k.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-                  if (nk && !normLookup.has(nk)) normLookup.set(nk, s);
-                });
-                for (const k of keys) {
-                  const nk = k.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-                  if (normLookup.has(nk)) return normLookup.get(nk)!;
-                }
-                return '';
+              let next = { ...dbRef.current };
+              const commitBulkDb = (updatedDb: EraporDatabase, message: string) => {
+                const cleaned = sanitizeDatabase(updatedDb);
+                localMutationSeqRef.current += 1;
+                hasPendingLocalChangeRef.current = true;
+                pendingCloudPushRef.current = true;
+                lastPullAtRef.current = Date.now();
+                saveDatabase(cleaned);
+                dbRef.current = cleaned;
+                setDb(cleaned);
+                showToast(message);
+                void flushCloudPush();
               };
 
-              let next = { ...db };
               if (type === 'pejabat') {
-                const list = [...next.pejabat];
-                rows.forEach((r, idx) => {
-                  const nama = pickField(r, 'Nama_Lengkap', 'Nama Lengkap', 'Nama');
-                  if (!nama) return;
-                  let rawId = pickField(r, 'ID', 'Id', 'Kode');
-                  if (!rawId) {
-                    const used = new Set(list.map((p) => p.ID));
-                    let seq = (Date.now() + idx) % 100000;
-                    rawId = `PJ-${seq}`;
-                    while (used.has(rawId)) {
-                      seq++;
-                      rawId = `PJ-${seq}`;
-                    }
-                  }
-                  const entry: Pejabat = {
-                    ID: rawId,
-                    Jabatan: pickField(r, 'Jabatan') || 'Wali Asuh SRMP',
-                    Nama_Lengkap: nama,
-                    NIP: pickField(r, 'NIP', 'NIP_NIY'),
-                    Keterangan_Tambahan: pickField(r, 'Keterangan_Tambahan', 'Keterangan', 'Unit'),
-                  };
-                  const existingIdx = list.findIndex((p) => p.ID === entry.ID);
-                  if (existingIdx >= 0) list[existingIdx] = entry;
-                  else list.push(entry);
-                });
-                next = { ...next, pejabat: list };
-              } else if (type === 'akun') {
-                const list = [...next.akunList];
-                rows.forEach((r) => {
-                  const username = pickField(r, 'Username', 'User');
-                  if (!username) return;
-                  const entry: AkunPengguna = {
-                    Username: username,
-                    Password: pickField(r, 'Password') || '123456',
-                    Role: (pickField(r, 'Role', 'Hak_Akses') || 'WALI_ASUH') as AkunPengguna['Role'],
-                    ID_Pejabat: pickField(r, 'ID_Pejabat', 'Id_Pejabat'),
-                    Nama_Tampilan: pickField(r, 'Nama_Tampilan', 'Nama') || username,
-                    Status: pickField(r, 'Status') || 'Aktif',
-                  };
-                  const existingIdx = list.findIndex(
-                    (a) => a.Username.trim().toLowerCase() === username.toLowerCase()
+                const merged = mergeImportedPejabatRows(next.pejabat, next.akunList, rows);
+                if (merged.added + merged.updated === 0) {
+                  showToast(
+                    'Tidak ada data pimpinan/pembina yang dapat diimpor. Pastikan kolom Nama Lengkap terisi.',
+                    true
                   );
-                  if (existingIdx >= 0) list[existingIdx] = entry;
-                  else list.push(entry);
-                });
-                next = { ...next, akunList: list };
-              } else if (type === 'siswa') {
+                  return;
+                }
+                next = {
+                  ...next,
+                  pejabat: merged.nextPejabat,
+                  akunList: merged.nextAkunList,
+                };
+                commitBulkDb(
+                  next,
+                  `Impor Pimpinan & Pembina selesai: ${merged.added} ditambah, ${merged.updated} diperbarui${
+                    merged.skipped > 0 ? `, ${merged.skipped} dilewati` : ''
+                  }.`
+                );
+                return;
+              }
+
+              if (type === 'akun') {
+                const merged = mergeImportedAkunRows(next.akunList, next.pejabat, rows);
+                if (merged.added + merged.updated === 0) {
+                  showToast(
+                    'Tidak ada akun pengguna yang dapat diimpor. Pastikan kolom Username terisi.',
+                    true
+                  );
+                  return;
+                }
+                next = {
+                  ...next,
+                  akunList: merged.nextAkunList,
+                };
+                commitBulkDb(
+                  next,
+                  `Impor Akun Pengguna selesai: ${merged.added} ditambah, ${merged.updated} diperbarui${
+                    merged.skipped > 0 ? `, ${merged.skipped} dilewati` : ''
+                  }.`
+                );
+                return;
+              }
+
+              if (type === 'siswa') {
                 const merged = mergeImportedSiswaRows(next.siswa, rows, next.pejabat, options);
                 if (merged.added + merged.updated === 0) {
                   showToast(
@@ -661,38 +707,48 @@ export default function App() {
                   );
                   return;
                 }
-                next = sanitizeDatabase({ ...next, siswa: merged.nextSiswa });
-                saveDatabase(next);
-                setDb(next);
-                showToast(
+                commitBulkDb(
+                  { ...next, siswa: merged.nextSiswa },
                   `Impor Peserta Didik selesai: ${merged.added} ditambah, ${merged.updated} diperbarui${
                     merged.skipped > 0 ? `, ${merged.skipped} dilewati` : ''
                   }.`
                 );
                 return;
-              } else if (type === 'indikator') {
-                const merged = mergeImportedIndikatorRows(next.indikator, rows, ASPEK_NAMES, options);
-                next = recalculateCachedScoresForDb({ ...next, indikator: merged.nextIndikator });
-                next = sanitizeDatabase(next);
-                saveDatabase(next);
-                setDb(next);
+              }
+
+              if (type === 'indikator') {
+                const merged = mergeImportedIndikatorRows(
+                  next.indikator,
+                  rows,
+                  ASPEK_NAMES,
+                  options
+                );
+                if (merged.added + merged.updated === 0) {
+                  showToast(
+                    'Tidak ada indikator yang dapat diimpor. Pastikan kolom No dan Rumusan Indikator terisi.',
+                    true
+                  );
+                  return;
+                }
+                next = { ...next, indikator: merged.nextIndikator };
+                if (options?.replaceImportedJenjang && merged.replacedJenjangs.length > 0) {
+                  next = pruneOrphanScoresByIndikator(next, merged.replacedJenjangs);
+                }
+                next = recalculateCachedScoresForDb(next);
                 const summaryAspek = merged.replacedJenjangs
                   .map(
                     (jg) =>
                       `${jg}: ${extractAspekDefs(merged.nextIndikator, jg).length} Aspek`
                   )
                   .join(', ');
-                showToast(
+                commitBulkDb(
+                  next,
                   `Impor Indikator selesai${summaryAspek ? ` (${summaryAspek})` : ''}: ${merged.added} ditambah, ${merged.updated} diperbarui${
                     merged.skipped > 0 ? `, ${merged.skipped} dilewati` : ''
                   }.`
                 );
                 return;
               }
-              next = sanitizeDatabase(next);
-              saveDatabase(next);
-              setDb(next);
-              showToast(`${rows.length} baris berhasil diimpor ke database.`);
             }}
             onNotify={showToast}
           />
@@ -874,13 +930,19 @@ export default function App() {
               askConfirm(
                 'Tarik data dari Supabase? Data lokal saat ini akan diperbarui dengan data dari Supabase.',
                 async () => {
-                  const res = await pullDatabaseFromSupabase(cfg, db);
+                  const res = await pullDatabaseFromSupabase(cfg, dbRef.current);
                   if (res.ok && res.db) {
                     const cleanDb = sanitizeDatabase(res.db);
                     lastSyncedDbJsonRef.current = JSON.stringify(cleanDb);
+                    hasPendingLocalChangeRef.current = false;
+                    pendingCloudPushRef.current = false;
+                    lastPullAtRef.current = Date.now();
                     skipNextAutoPushRef.current = true;
                     saveDatabase(cleanDb);
                     setDb(cleanDb);
+                    if (cleanDb.school.Semester) {
+                      setRaporSemester(cleanDb.school.Semester);
+                    }
                     const updatedCfg = { ...cfg, lastSyncAt: new Date().toISOString() };
                     saveSupabaseConfig(updatedCfg);
                     setSupabaseConfig(updatedCfg);

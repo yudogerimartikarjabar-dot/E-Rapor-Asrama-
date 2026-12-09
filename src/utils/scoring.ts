@@ -1,5 +1,6 @@
 import { ASPEK_NAMES, DEFAULT_ROLE_PERMS } from '../data/seedData';
 import type {
+  AkunPengguna,
   CatatanRaporWorkflow,
   Indikator,
   Jenjang,
@@ -761,22 +762,39 @@ export function mergeImportedIndikatorRows(
       return '';
     };
 
-    const rawJg = getField('Jenjang', 'jenjang', 'Program', 'Unit').toUpperCase();
+    const rawJg = getField('Jenjang', 'jenjang', 'Program', 'Unit', 'Tingkat_Satuan', 'Satuan_Pendidikan').toUpperCase();
+    const sheetUpper = String(raw.__sheetName || '').toUpperCase();
     const jenjang: Jenjang =
-      rawJg.includes('SRMA') || rawJg === 'SMA'
+      rawJg.includes('SRMA') || /\bSMA\b|\bMA\b|\bSMK\b/.test(rawJg)
         ? 'SRMA'
-        : rawJg.includes('SRMP') || rawJg === 'SMP'
+        : rawJg.includes('SRMP') || /\bSMP\b|\bMTS\b/.test(rawJg)
           ? 'SRMP'
-          : fallbackJenjang;
+          : sheetUpper.includes('SRMA') || /\bSMA\b/.test(sheetUpper)
+            ? 'SRMA'
+            : sheetUpper.includes('SRMP') || /\bSMP\b/.test(sheetUpper)
+              ? 'SRMP'
+              : fallbackJenjang;
 
-    const rawNoStr = getField('No', 'no', 'Nomor', 'No_Urut', 'no_urut', 'No Indikator');
+    const rawNoStr = getField(
+      'No',
+      'no',
+      'Nomor',
+      'No_Urut',
+      'no_urut',
+      'No_Indikator',
+      'No Indikator'
+    );
     const parsedNo = Number(rawNoStr);
     const indikatorText = getField(
       'Indikator',
       'indikator',
       'Rumusan_Indikator',
+      'Rumusan Indikator',
       'Indikator_Penilaian',
-      'Nama_Indikator'
+      'Indikator Penilaian',
+      'Nama_Indikator',
+      'Nama Indikator',
+      'Butir_Penilaian'
     );
 
     if (!indikatorText) {
@@ -805,8 +823,8 @@ export function mergeImportedIndikatorRows(
       nextAutoNoPerJenjang[jenjang] = noNum + 1;
     }
 
-    const aspekRaw = getField('Aspek', 'aspek', 'Aspek_Penilaian', 'Nama_Aspek');
-    const rawKode = getField('Kode_Aspek', 'kode_aspek', 'KodeAspek', 'Kode');
+    const aspekRaw = getField('Aspek', 'aspek', 'Aspek_Penilaian', 'Aspek Penilaian', 'Nama_Aspek', 'Nama Aspek');
+    const rawKode = getField('Kode_Aspek', 'kode_aspek', 'KodeAspek', 'Kode Aspek', 'Kode');
     const st = codeStateByJg[jenjang];
     const normAspek = aspekRaw.toLowerCase();
 
@@ -844,15 +862,55 @@ export function mergeImportedIndikatorRows(
 
     const aspek = aspekRaw || aspekNames[kodeAspek] || `Aspek ${kodeAspek}`;
     const subAspek =
-      getField('Sub_Aspek', 'sub_aspek', 'SubAspek', 'Sub Aspek') || 'Umum';
+      getField('Sub_Aspek', 'sub_aspek', 'SubAspek', 'Sub Aspek', 'Sub-Aspek') || 'Umum';
     const desc4 =
-      getField('Desc_4', 'desc_4', 'Skor_4', 'Deskripsi_4', 'Tingkat_4') || '-';
+      getField(
+        'Desc_4',
+        'desc_4',
+        'Skor_4',
+        'Skor 4',
+        'Deskripsi_4',
+        'Deskripsi 4',
+        'Tingkat_4',
+        'Deskripsi_Tingkat_4',
+        'Deskripsi Tingkat 4'
+      ) || '-';
     const desc3 =
-      getField('Desc_3', 'desc_3', 'Skor_3', 'Deskripsi_3', 'Tingkat_3') || '-';
+      getField(
+        'Desc_3',
+        'desc_3',
+        'Skor_3',
+        'Skor 3',
+        'Deskripsi_3',
+        'Deskripsi 3',
+        'Tingkat_3',
+        'Deskripsi_Tingkat_3',
+        'Deskripsi Tingkat 3'
+      ) || '-';
     const desc2 =
-      getField('Desc_2', 'desc_2', 'Skor_2', 'Deskripsi_2', 'Tingkat_2') || '-';
+      getField(
+        'Desc_2',
+        'desc_2',
+        'Skor_2',
+        'Skor 2',
+        'Deskripsi_2',
+        'Deskripsi 2',
+        'Tingkat_2',
+        'Deskripsi_Tingkat_2',
+        'Deskripsi Tingkat 2'
+      ) || '-';
     const desc1 =
-      getField('Desc_1', 'desc_1', 'Skor_1', 'Deskripsi_1', 'Tingkat_1') || '-';
+      getField(
+        'Desc_1',
+        'desc_1',
+        'Skor_1',
+        'Skor 1',
+        'Deskripsi_1',
+        'Deskripsi 1',
+        'Tingkat_1',
+        'Deskripsi_Tingkat_1',
+        'Deskripsi Tingkat 1'
+      ) || '-';
 
     parsedItems.push({
       Jenjang: jenjang,
@@ -903,56 +961,133 @@ export function mergeImportedIndikatorRows(
 }
 
 const IMPORT_HEADER_TOKENS: Record<'pejabat' | 'akun' | 'siswa' | 'indikator', Set<string>> = {
-  pejabat: new Set(['id', 'jabatan', 'nama_lengkap', 'nama', 'nip', 'nip_niy', 'keterangan_tambahan', 'keterangan']),
-  akun: new Set(['username', 'user', 'password', 'role', 'hak_akses', 'id_pejabat', 'nama_tampilan', 'status']),
+  pejabat: new Set([
+    'id',
+    'kode',
+    'jabatan',
+    'jabatan_struktural',
+    'nama_lengkap',
+    'nama_pejabat',
+    'nama_pembina',
+    'nama',
+    'nip',
+    'nip_niy',
+    'keterangan_tambahan',
+    'keterangan',
+    'unit',
+    'unit_kerja',
+  ]),
+  akun: new Set([
+    'username',
+    'user',
+    'password',
+    'kata_sandi',
+    'sandi',
+    'role',
+    'hak_akses',
+    'peran',
+    'id_pejabat',
+    'pejabat',
+    'nama_pejabat',
+    'nama_tampilan',
+    'nama_lengkap',
+    'nama',
+    'status',
+    'status_akun',
+  ]),
   siswa: new Set([
     'jenjang',
     'jenjang_pendidikan',
     'program',
+    'unit',
+    'tingkat',
     'nis',
     'nipd',
     'no_induk',
     'nomor_induk',
+    'no_induk_siswa',
     'nisn',
+    'no_nisn',
     'nik',
+    'no_nik',
     'nama_siswa',
     'nama_peserta_didik',
     'peserta_didik',
     'nama_lengkap',
+    'nama_murid',
+    'nama_anak',
     'nama',
     'ttl',
     'tempat_lahir',
+    'tmp_lahir',
     'tanggal_lahir',
+    'tgl_lahir',
+    'tempat_tanggal_lahir',
     'jk',
     'jenis_kelamin',
+    'gender',
+    'l_p',
     'agama',
     'kelas',
     'rombel',
     'rombel_saat_ini',
+    'kelas_rombel',
     'kamar',
     'kamar_asrama',
+    'no_kamar',
     'alamat',
+    'alamat_lengkap',
     'nama_ortu',
     'orang_tua',
     'nama_orang_tua',
+    'nama_orang_tua_wali',
     'id_wali_asuh',
     'wali_asuh',
+    'nama_wali_asuh',
     'id_wali_asrama',
     'wali_asrama',
+    'nama_wali_asrama',
+    'foto_url',
   ]),
   indikator: new Set([
     'jenjang',
+    'jenjang_pendidikan',
+    'program',
     'no',
     'nomor',
     'no_urut',
+    'no_indikator',
     'kode_aspek',
+    'kode',
     'aspek',
+    'aspek_penilaian',
+    'nama_aspek',
     'sub_aspek',
+    'subaspek',
     'indikator',
+    'rumusan_indikator',
+    'indikator_penilaian',
+    'nama_indikator',
     'desc_4',
     'desc_3',
     'desc_2',
     'desc_1',
+    'skor_4',
+    'skor_3',
+    'skor_2',
+    'skor_1',
+    'deskripsi_4',
+    'deskripsi_3',
+    'deskripsi_2',
+    'deskripsi_1',
+    'tingkat_4',
+    'tingkat_3',
+    'tingkat_2',
+    'tingkat_1',
+    'deskripsi_tingkat_4',
+    'deskripsi_tingkat_3',
+    'deskripsi_tingkat_2',
+    'deskripsi_tingkat_1',
   ]),
 };
 
@@ -962,8 +1097,13 @@ export function extractTabularRowsFromMatrices(
 ): Array<Record<string, unknown>> {
   const tokens = IMPORT_HEADER_TOKENS[type];
   const collected: Array<Record<string, unknown>> = [];
+  const nonEmptySheets = sheets.filter(
+    (s) =>
+      Array.isArray(s.rows) &&
+      s.rows.some((r) => Array.isArray(r) && r.some((c) => String(c ?? '').trim() !== ''))
+  );
 
-  sheets.forEach((sheet) => {
+  nonEmptySheets.forEach((sheet) => {
     const matrix = Array.isArray(sheet.rows) ? sheet.rows : [];
     if (matrix.length === 0) return;
 
@@ -989,9 +1129,9 @@ export function extractTabularRowsFromMatrices(
     }
 
     // If multi-sheet workbook has a cover/instructions sheet with zero matching headers, skip it;
-    // for single-sheet workbooks fall back to row 0 if any non-empty row exists.
+    // for single-sheet workbooks fall back to first non-empty row.
     if (bestHeaderIdx < 0 || bestScore === 0) {
-      if (sheets.length > 1) return;
+      if (nonEmptySheets.length > 1) return;
       bestHeaderIdx = matrix.findIndex(
         (row) => Array.isArray(row) && row.some((c) => String(c ?? '').trim() !== '')
       );
@@ -1284,5 +1424,219 @@ export function mergeImportedSiswaRows(
 
   return { nextSiswa: list, added, updated, skipped };
 }
+
+export function mergeImportedPejabatRows(
+  existingPejabat: Pejabat[],
+  existingAkunList: AkunPengguna[],
+  rows: Record<string, unknown>[]
+): {
+  nextPejabat: Pejabat[];
+  nextAkunList: AkunPengguna[];
+  added: number;
+  updated: number;
+  skipped: number;
+} {
+  const list = existingPejabat.map((p) => ({ ...p }));
+  let akunList = existingAkunList.map((a) => ({ ...a }));
+  let added = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  rows.forEach((raw, idx) => {
+    const normMap = new Map<string, string>();
+    Object.entries(raw || {}).forEach(([k, v]) => {
+      if (v === undefined || v === null) return;
+      const val = String(v).trim();
+      if (val === '') return;
+      const nk = normalizeExcelHeader(k);
+      if (nk && !normMap.has(nk)) normMap.set(nk, val);
+    });
+    const getField = (...keys: string[]): string => {
+      for (const k of keys) {
+        if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') {
+          return String(raw[k]).trim();
+        }
+        const nk = normalizeExcelHeader(k);
+        if (normMap.has(nk)) return normMap.get(nk)!;
+      }
+      return '';
+    };
+
+    const nama = getField(
+      'Nama_Lengkap',
+      'Nama Lengkap',
+      'Nama_Pejabat',
+      'Nama Pejabat',
+      'Nama_Pembina',
+      'Nama Pembina',
+      'Nama'
+    );
+    const namaLower = nama.toLowerCase();
+    if (
+      !nama ||
+      ['nama lengkap', 'nama pejabat', 'nama pembina', 'jumlah', 'total'].includes(namaLower)
+    ) {
+      skipped++;
+      return;
+    }
+
+    const jabatan =
+      getField('Jabatan', 'Jabatan_Struktural', 'Jabatan Struktural', 'Role') || 'Wali Asuh SRMP';
+    const nip = getField('NIP', 'NIP_NIY', 'NIP / NIY');
+    const ket = getField('Keterangan_Tambahan', 'Keterangan', 'Unit', 'Unit_Kerja', 'Unit Kerja');
+    let rawId = getField('ID', 'Id', 'Kode', 'ID_Pejabat');
+
+    let existingIdx = rawId
+      ? list.findIndex((p) => String(p.ID).trim().toLowerCase() === rawId.toLowerCase())
+      : -1;
+    if (existingIdx < 0 && nip && nip !== '-') {
+      existingIdx = list.findIndex(
+        (p) => String(p.NIP || p.NIP_NIY || '').trim().toLowerCase() === nip.toLowerCase()
+      );
+    }
+    if (existingIdx < 0 && !rawId) {
+      existingIdx = list.findIndex(
+        (p) =>
+          p.Nama_Lengkap.trim().toLowerCase() === namaLower &&
+          p.Jabatan.trim().toLowerCase() === jabatan.toLowerCase()
+      );
+    }
+
+    if (existingIdx >= 0) {
+      const prev = list[existingIdx];
+      const resolvedId = prev.ID;
+      list[existingIdx] = {
+        ...prev,
+        ID: resolvedId,
+        Jabatan: jabatan || prev.Jabatan,
+        Nama_Lengkap: nama || prev.Nama_Lengkap,
+        NIP: nip || prev.NIP || '',
+        Keterangan_Tambahan: ket || prev.Keterangan_Tambahan || '',
+      };
+      akunList = akunList.map((a) =>
+        a.ID_Pejabat === resolvedId && a.Role !== 'ADMIN'
+          ? { ...a, Nama_Tampilan: nama }
+          : a
+      );
+      updated++;
+    } else {
+      if (!rawId) {
+        const used = new Set(list.map((p) => p.ID));
+        let seq = (Date.now() + idx) % 100000;
+        rawId = `PJ-${seq}`;
+        while (used.has(rawId)) {
+          seq++;
+          rawId = `PJ-${seq}`;
+        }
+      }
+      list.push({
+        ID: rawId,
+        Jabatan: jabatan,
+        Nama_Lengkap: nama,
+        NIP: nip,
+        Keterangan_Tambahan: ket,
+      });
+      added++;
+    }
+  });
+
+  return { nextPejabat: list, nextAkunList: akunList, added, updated, skipped };
+}
+
+function normalizeImportedRole(rawRole: string): AkunPengguna['Role'] {
+  const r = rawRole.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (r.includes('ADMIN')) return 'ADMIN';
+  if (r.includes('WAKASEK')) return 'WAKASEK';
+  if (r.includes('KEPALA') || r.includes('KEPSEK')) return 'KEPALA_SEKOLAH';
+  if (r.includes('ASRAMA')) return 'WALI_ASRAMA';
+  return 'WALI_ASUH';
+}
+
+export function mergeImportedAkunRows(
+  existingAkunList: AkunPengguna[],
+  pejabatList: Pejabat[],
+  rows: Record<string, unknown>[]
+): {
+  nextAkunList: AkunPengguna[];
+  added: number;
+  updated: number;
+  skipped: number;
+} {
+  const list = existingAkunList.map((a) => ({ ...a }));
+  let added = 0;
+  let updated = 0;
+  let skipped = 0;
+
+  rows.forEach((raw) => {
+    const normMap = new Map<string, string>();
+    Object.entries(raw || {}).forEach(([k, v]) => {
+      if (v === undefined || v === null) return;
+      const val = String(v).trim();
+      if (val === '') return;
+      const nk = normalizeExcelHeader(k);
+      if (nk && !normMap.has(nk)) normMap.set(nk, val);
+    });
+    const getField = (...keys: string[]): string => {
+      for (const k of keys) {
+        if (raw[k] !== undefined && raw[k] !== null && String(raw[k]).trim() !== '') {
+          return String(raw[k]).trim();
+        }
+        const nk = normalizeExcelHeader(k);
+        if (normMap.has(nk)) return normMap.get(nk)!;
+      }
+      return '';
+    };
+
+    const username = getField('Username', 'User', 'Akun');
+    const userLower = username.toLowerCase();
+    if (!username || ['username', 'user', 'jumlah', 'total'].includes(userLower)) {
+      skipped++;
+      return;
+    }
+
+    const rawPassword = getField('Password', 'Kata_Sandi', 'Kata Sandi', 'Sandi');
+    const rawRole = getField('Role', 'Hak_Akses', 'Hak Akses', 'Peran');
+    const rawPejabatCell = getField('ID_Pejabat', 'Id_Pejabat', 'Pejabat', 'Nama_Pejabat', 'Nama Pejabat');
+    const resolvedPejabatId = rawPejabatCell
+      ? resolvePejabatIdFromCell(rawPejabatCell, pejabatList)
+      : '';
+    const linkedPejabat = pejabatList.find((p) => p.ID === resolvedPejabatId);
+    const rawNama = getField('Nama_Tampilan', 'Nama Tampilan', 'Nama_Lengkap', 'Nama Lengkap', 'Nama');
+    const rawStatus = getField('Status', 'Status_Akun', 'Status Akun');
+    const normalizedStatus =
+      rawStatus.toLowerCase().includes('non') ? 'Non-Aktif' : rawStatus ? 'Aktif' : '';
+
+    const existingIdx = list.findIndex(
+      (a) => a.Username.trim().toLowerCase() === userLower
+    );
+
+    if (existingIdx >= 0) {
+      const prev = list[existingIdx];
+      list[existingIdx] = {
+        ...prev,
+        Password: rawPassword || prev.Password || '123456',
+        Role: rawRole ? normalizeImportedRole(rawRole) : prev.Role,
+        ID_Pejabat: resolvedPejabatId || prev.ID_Pejabat || '',
+        Nama_Tampilan:
+          rawNama || linkedPejabat?.Nama_Lengkap || prev.Nama_Tampilan || prev.Username,
+        Status: normalizedStatus || prev.Status || 'Aktif',
+      };
+      updated++;
+    } else {
+      list.push({
+        Username: username,
+        Password: rawPassword || '123456',
+        Role: rawRole ? normalizeImportedRole(rawRole) : 'WALI_ASUH',
+        ID_Pejabat: resolvedPejabatId,
+        Nama_Tampilan: rawNama || linkedPejabat?.Nama_Lengkap || username,
+        Status: normalizedStatus || 'Aktif',
+      });
+      added++;
+    }
+  });
+
+  return { nextAkunList: list, added, updated, skipped };
+}
+
 
 

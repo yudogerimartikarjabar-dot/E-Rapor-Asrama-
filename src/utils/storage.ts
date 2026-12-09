@@ -293,6 +293,53 @@ export function recalculateCachedScoresForDb(db: EraporDatabase): EraporDatabase
   };
 }
 
+export function pruneOrphanScoresByIndikator(
+  db: EraporDatabase,
+  targetJenjangs: Jenjang[]
+): EraporDatabase {
+  if (!targetJenjangs.length) return db;
+  const studentJgMap = new Map<string, Jenjang>();
+  db.siswa.forEach((s) => studentJgMap.set(s.NIS, s.Jenjang || 'SRMP'));
+
+  const validNosByJg = new Map<Jenjang, Set<number>>();
+  targetJenjangs.forEach((jg) => {
+    const nos = new Set(
+      db.indikator.filter((i) => i.Jenjang === jg).map((i) => Number(i.No))
+    );
+    if (nos.size > 0) {
+      validNosByJg.set(jg, nos);
+    }
+  });
+  if (validNosByJg.size === 0) return db;
+
+  const nextScores: EraporDatabase['scores'] = {};
+  Object.entries(db.scores || {}).forEach(([sem, byNis]) => {
+    const nextByNis: Record<string, Record<number, MonthlyScoreEntry>> = {};
+    Object.entries(byNis || {}).forEach(([nis, byNo]) => {
+      const jg = studentJgMap.get(nis) || 'SRMP';
+      const validSet = validNosByJg.get(jg);
+      if (!validSet) {
+        nextByNis[nis] = byNo;
+        return;
+      }
+      const nextByNo: Record<number, MonthlyScoreEntry> = {};
+      Object.entries(byNo || {}).forEach(([noStr, entry]) => {
+        const no = Number(noStr);
+        if (validSet.has(no)) {
+          nextByNo[no] = entry;
+        }
+      });
+      nextByNis[nis] = nextByNo;
+    });
+    nextScores[sem] = nextByNis;
+  });
+
+  return {
+    ...db,
+    scores: nextScores,
+  };
+}
+
 export function updateSchoolIdentity(db: EraporDatabase, patch: Partial<SchoolIdentity>): EraporDatabase {
   let next: EraporDatabase = {
     ...db,
